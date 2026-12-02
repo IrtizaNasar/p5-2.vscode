@@ -4,7 +4,7 @@
 
 [![VS Code Marketplace](https://vsmarketplacebadges.dev/version/Irti.p5js-project-generator.svg?label=VS%20Code&style=flat-square&logo=visualstudiocode)](https://marketplace.visualstudio.com/items?itemName=Irti.p5js-project-generator) [![Open VSX](https://img.shields.io/open-vsx/v/Irti/p5js-project-generator.svg?label=Open%20VSX&style=flat-square)](https://open-vsx.org/extension/Irti/p5js-project-generator)
 
-A Visual Studio Code extension that quickly generates new [p5.js 2.0](https://beta.p5js.org/) projects with a clean, minimal setup. Perfect for artists, designers, educators, and anyone getting started with creative coding.
+A Visual Studio Code extension that quickly generates new [p5.js 2.0](https://p5js.org/) projects with a clean, minimal setup. Perfect for artists, designers, educators, and anyone getting started with creative coding.
 
 ## Features
 
@@ -95,7 +95,7 @@ The extension automatically provides autocomplete for p5.js 2.0 functions when w
 - **Hover Documentation**: Hover over any p5.js function to see full documentation with direct links to the official reference
 - **Signature Help**: Press `Ctrl+Shift+Space` (or `Cmd+Shift+Space` on macOS) when typing a function to see parameter hints
 
-Function definitions are based on the [p5.js 2.0 Reference](https://beta.p5js.org/reference/). Most commonly used functions are included. Hover documentation includes direct links to each function's reference page.
+Function definitions are based on the [p5.js 2.0 Reference](https://p5js.org/reference/). Most commonly used functions are included. Hover documentation includes direct links to each function's reference page.
 
 ### Local Development Server
 
@@ -118,7 +118,7 @@ Then open `http://localhost:8000` (or the port shown) in your browser.
 
 ## Resources
 
-- [p5.js 2.0 Website](https://beta.p5js.org/)
+- [p5.js 2.0 Website](https://p5js.org/)
 - [p5.js Reference](https://p5js.org/reference/)
 - [p5.js Examples](https://p5js.org/examples/)
 - [p5.js Community](https://discourse.processing.org/c/p5js)
@@ -129,6 +129,11 @@ Then open `http://localhost:8000` (or the port shown) in your browser.
 This extension does not add any VS Code settings. All configuration is done through the project creation wizard.
 
 ## Release Notes
+
+### 1.1.6
+
+- Reference links in hover documentation now point to [p5js.org/reference](https://p5js.org/reference/), which now hosts the p5.js 2.x reference (previously beta.p5js.org)
+- Fixed broken reference links for constants (`PI`, `TWO_PI`, `WEBGL`, `VERSION`, etc.) and `p5.Shader` methods (`modify()`, `setUniform()`, `copyToContext()`, `inspectHooks()`)
 
 ### 1.1.5
 

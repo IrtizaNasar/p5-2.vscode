@@ -1,6 +1,6 @@
 /**
  * p5.js 2.0 Function Definitions
- * Based on https://beta.p5js.org/reference/
+ * Based on https://p5js.org/reference/
  */
 
 export interface P5Function {

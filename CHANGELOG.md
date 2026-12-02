@@ -2,6 +2,11 @@
 
 All notable changes to the "p5.js 2.x Project Generator" extension will be documented in this file.
 
+## [1.1.6]
+
+- Reference links in hover documentation now point to [p5js.org/reference](https://p5js.org/reference/), which now hosts the p5.js 2.x reference (previously beta.p5js.org)
+- Fixed broken reference links for constants (`PI`, `TWO_PI`, `WEBGL`, `VERSION`, etc.) and `p5.Shader` methods (`modify()`, `setUniform()`, `copyToContext()`, `inspectHooks()`)
+
 ## [1.1.5]
 
 - Updated p5.js library to version **2.4.0** for both CDN (online) and local library files (offline, minified and full)

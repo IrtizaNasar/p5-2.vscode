@@ -275,7 +275,10 @@ export function registerP5HoverProvider(context: vscode.ExtensionContext): vscod
                     markdown.appendMarkdown(`\n**Returns:** \`${func.returnType}\``);
                 }
                 
-                markdown.appendMarkdown(`\n\n[View in p5.js Reference](https://beta.p5js.org/reference/p5/${func.name})`);
+                const referenceUrl = getReferenceUrl(func.name);
+                if (referenceUrl) {
+                    markdown.appendMarkdown(`\n\n[View in p5.js Reference](${referenceUrl})`);
+                }
                 
                 return new vscode.Hover(markdown, wordRange);
             }
@@ -349,3 +352,42 @@ export function registerP5SignatureHelpProvider(context: vscode.ExtensionContext
     return provider;
 }
 
+
+/**
+ * p5.js reference base URL
+ */
+const P5_REFERENCE_BASE = 'https://p5js.org/reference';
+
+/**
+ * Constants documented under /reference/p5/constants/
+ */
+const P5_CONSTANTS = new Set(['PI', 'TWO_PI', 'TAU', 'HALF_PI', 'QUARTER_PI', 'P2D', 'WEBGL', 'VERSION']);
+
+/**
+ * p5.Shader methods documented under /reference/p5.Shader/
+ */
+const P5_SHADER_METHODS = new Set(['modify', 'setUniform', 'copyToContext', 'inspectHooks']);
+
+/**
+ * Functions that have no page in the p5.js reference
+ */
+const P5_UNDOCUMENTED = new Set(['uniformFloat', 'uniformInt', 'uniformVector2', 'uniformVector3', 'uniformVector4', 'uniformTexture']);
+
+/**
+ * Get the p5.js reference page URL for a function or constant
+ *
+ * @param name - Function or constant name
+ * @returns Reference URL, or undefined if there is no reference page
+ */
+export function getReferenceUrl(name: string): string | undefined {
+    if (P5_UNDOCUMENTED.has(name)) {
+        return undefined;
+    }
+    if (P5_CONSTANTS.has(name)) {
+        return `${P5_REFERENCE_BASE}/p5/constants/${name}/`;
+    }
+    if (P5_SHADER_METHODS.has(name)) {
+        return `${P5_REFERENCE_BASE}/p5.Shader/${name}/`;
+    }
+    return `${P5_REFERENCE_BASE}/p5/${name}/`;
+}
