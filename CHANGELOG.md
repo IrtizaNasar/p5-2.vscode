@@ -2,6 +2,12 @@
 
 All notable changes to the "p5.js 2.x Project Generator" extension will be documented in this file.
 
+## [1.1.5]
+
+- Updated p5.js library to version **2.4.0** for both CDN (online) and local library files (offline, minified and full)
+- Updated p5.sound library to version **0.4.2** for both CDN (online) and local library files (offline)
+- Added autocomplete, hover documentation and parameter hints for the new p5.js 2.4 `loadingAnimation()` function
+
 ## [1.1.4]
 
 - Fixed autocomplete, hover documentation and parameter hints for `createVector()` ([#3](https://github.com/IrtizaNasar/p5-2.vscode/issues/3))

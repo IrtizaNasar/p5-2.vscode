@@ -329,80 +329,183 @@
      * 	console.log("context started");
      * });
      * @category Core
-     */  
+     */  function polyfillAudioListener(ctx) {
+    const listener = ctx && ctx.listener;
+    // Bail on anything that isn't a raw context with a bare listener: Chrome,
+    // Edge and Safari already have the params, a second call finds the ones we
+    // installed on the first, and a Tone Context handed to setAudioContext()
+    // carries a Tone ListenerClass that has them too.
+        if (!listener || listener.positionX) return;
+    if ("function" != typeof ctx.createConstantSource) return;
+    // Muted sink keeps the donor nodes in the processing graph —
+    // params on unpulled nodes may not advance their automation.
+        const sink = ctx.createGain();
+    sink.gain.value = 0, sink.connect(ctx.destination);
+    const params = {};
+    for (const [name, defaultValue] of LISTENER_PARAMS) {
+      const source = ctx.createConstantSource();
+      source.offset.value = defaultValue, source.connect(sink), source.start(), params[name] = source.offset, 
+      Object.defineProperty(listener, name, {
+        value: source.offset
+      });
+    }
+    let last = [];
+    !(function sync() {
+      if ("closed" === ctx.state) return;
+      const v = LISTENER_PARAMS.map((([n]) => params[n].value));
+      v.some(((x, i) => x !== last[i])) && (listener.setPosition(v[0], v[1], v[2]), listener.setOrientation(v[3], v[4], v[5], v[6], v[7], v[8]), 
+      last = v), requestAnimationFrame(sync);
+    })();
+  }
   /**
-       * A private function used to constrain values to a range and prevent boundary violations. 
-       * @private
-       * @function clamp
-    */
-  function clamp(value, min, max) {
+     *  @module p5.sound
+     *  @submodule p5.sound
+     *  @for p5.sound
+     */
+  /**
+     * A private function used to constrain values to a range and prevent boundary violations.
+     * @private
+     * @function clamp
+     */  function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
   }
   /**
-     *  Get the window's audio context. For patching p5.sound.js into other JavaScript sound libraries. 
+     * A private helper function that creates a vanilla AudioContext. The Firefox incompatibilities
+     * are handled by the polyfills in ./polyfills/.
+     * @private
+     * @function createContext
+     */  function createContext() {
+    const ctx = new (window.AudioContext || window.webkitAudioContext);
+    return polyfillAudioListener(ctx), ctx;
+  }
+  /**
+     * The context the p5.sound.js node graph is built on.
+     *
+     * Created as soon as the library loads (rather than lazily, on first
+     * p5soundNode) so it always exists before a sketch runs
+     * @private
+     */  
+  /**
+     * A private helper that returns the context, in the unlikely case it wasn't
+     * available yet when this module first loaded.
+     * @private
+     * @function ensureContext
+     */
+  function ensureContext() {
+    return context || setAudioContext(createContext()), context;
+  }
+  /**
+     *  Get the window's audio context. For patching p5.sound.js into other JavaScript sound libraries.
+     *
+     *  Returns the AudioContext that p5.sound.js plays through and builds its node
+     *  graph on directly, so ordinary Web Audio code such as
+     *  `ctx.createGain().connect(ctx.destination)` works against it.
+     *
+     *  It is the browser's own AudioContext, which is what lets another audio
+     *  library share it. Hand it to that library's own context setter before
+     *  creating any of its objects — `Tone.setContext(getAudioContext())` for
+     *  Tone.js — and nodes from both libraries can then be connected to each
+     *  other.
      *  @function getAudioContext
      *  @return {AudioContext} the audio context
      *  @example
      *  <div>
      *  <code>
-     *  let synth, ctx
-     *  
+     *  let synth, rev
+     *
      *  function setup() {
      *    createCanvas(400, 400);
-     *    //get the p5.sound.js Audio Context
-     *    ctx = getAudioContext()
-     *    //set the Tone.js Audio Context to match the p5.sound.js context
-     *    Tone.setContext(ctx)
-     *    //create a new MembraneSynth from the Tone.js library
+     *    //hand p5.sound's context to Tone.js, loaded from its own script tag,
+     *    //before making any Tone.js object
+     *    Tone.setContext(getAudioContext());
+     *    //create a new MembraneSynth with Tone.js
      *    synth = new Tone.MembraneSynth();
      *    //create a new p5.sound.js Reverb effect
      *    rev = new p5.Reverb(3)
      *    //connect the MembraneSynth to the Reverb
      *    rev.setInput(synth)
      *  }
-     *  
+     *
      *  function draw() {
      *    background(220);
      *  }
-     *  
+     *
      *  function mousePressed() {
      *    synth.triggerAttackRelease("C2", "8n");
      *  }
      *  </code>
      *  </div>
      */  function getAudioContext() {
-    return audioContext || (audioContext = new window.AudioContext, setContext(audioContext)), 
-    audioContext;
+    return ensureContext();
   }
   /**
-     *  Sets the AudioContext to a specified context to enable cross library compatibility.
+     *  Sets the audio context to a specified context to enable cross library compatibility.
+     *
+     *  Accepts an AudioContext, an OfflineAudioContext, or a Tone.js Context.
+     *  A raw AudioContext supplied here gets the same Firefox fixes
      *  @function setAudioContext
-     *  @param {AudioContext} the desired AudioContext.
+     *  @param {AudioContext|OfflineAudioContext|Context} context the desired audio context.
      *  @example
      *  <div>
      *  <code>
-     *  let synth, ctx
-     *  
+     *  let osc, ctx
+     *
      *  function setup() {
      *    createCanvas(400, 400);
-     *    //get the p5.sound.js Audio Context
-     *    ctx = getAudioContext()
-     *    //set the Tone.js Audio Context to match the p5.sound.js context
-     *    Tone.setContext(ctx)
-     *    //create a new MembraneSynth from the Tone.js library
-     *    synth = new Tone.MembraneSynth();
-     *    //create a new p5.sound.js Reverb effect
-     *    rev = new p5.Reverb(3)
-     *    //connect the MembraneSynth to the Reverb
-     *    rev.setInput(synth)
+     *    //route p5.sound.js through an audio context the sketch owns
+     *    ctx = new AudioContext();
+     *    setAudioContext(ctx);
+     *    //nodes created from here on play through that context
+     *    osc = new p5.Oscillator();
      *  }
-     *  
+     *
      *  function draw() {
      *    background(220);
      *  }
+     *
+     *  function mousePressed() {
+     *    osc.start();
+     *  }
+     *  </code>
+     *  </div>
+     */  function setAudioContext(ctx) {
+    context = ctx, 
+    //Firefox fix
+    polyfillAudioListener(ctx), setContext(ctx);
+  }
+  /**
+     *  starts audio processing in the window when called from a user interaction (such as mousePressed()). Only necessary when not starting p5.sound nodes with the start() method.
+     *  @function userStartAudio
+     *  @example
+     *  <div>
+     *  <code>
+     *  let started = false;
+     *  
+     *  function setup() {
+     *    createCanvas(400, 400)
+     *    sound = new p5.Oscillator();
+     *    noiseSrc = new p5.Noise('pink');
+     *    //"starts" sound sources though they will not be audible because they weren't started from a user interaction,
+     *    noiseSrc.start();
+     *    sound.start();
+     *  }
+     *  
+     *  function draw() {
+     *    background(220)
+     *    text("click to start and stop audio with ge", width/2, height/2)
+     *  }
      *  
      *  function mousePressed() {
-     *    synth.triggerAttackRelease("C2", "8n");
+     *    if (!started) {
+     *      //resumes playback of all previously 'started' nodes
+     *      userStartAudio();
+     *      started = true;
+     *    }
+     *    else {
+     *      //pauses audio processing, sort of like a global mute 
+     *      userStopAudio();
+     *      started = false;
+     *    }
      *  }
      *  </code>
      *  </div>
@@ -500,17 +603,22 @@
     isAudioParam(dstNode) ? srcNode.disconnect(dstNode, outputNumber) : isAudioNode(dstNode) ? srcNode.disconnect(dstNode, outputNumber, inputNumber) : srcNode.disconnect();
   }
   /**
-     * A thin wrapper around the Native Web Audio GainNode.
-     * The GainNode is a basic building block of the Web Audio
-     * API and is useful for routing audio and adjusting gains.
-     * @category Core
-     * @example
-     * return Tone.Offline(() => {
-     * 	const gainNode = new Tone.Gain(0).toDestination();
-     * 	const osc = new Tone.Oscillator(30).connect(gainNode).start();
-     * 	gainNode.gain.rampTo(1, 0.1);
-     * 	gainNode.gain.rampTo(0, 0.4, 0.2);
-     * }, 0.7, 1);
+     *  @module p5.sound
+     *  @submodule p5.sound
+     *  @for p5.sound
+     */
+  /**
+     * a private helper function that "unwraps" Tone.js nodes with a "this.input" property until it reaches a bare audio node that a plain Web Audio connect() can target.
+     * @private
+     * @function resolveInput
+     */  function resolveInput(node) {
+    for (;node && !isAudioNode(node) && !isAudioParam(node) && void 0 !== node.input; ) node = node.input;
+    return node;
+  }
+  /**
+     * a private helper function that "unwraps" Tone.js nodes with a "this.output" property until it reaches a bare audio node that a plain Web Audio connect() can target.
+     * @private
+     * @function resolveOutput
      */  
   /**
      * When connecting from a signal, it's necessary to zero out the node destination
@@ -7138,377 +7246,52 @@
         console.log(`%c${printString}`, "background: #000; color: #fff");
   }
   /**
-     *  @module p5.sound
-     *  @submodule p5.sound
-     *  @for p5.sound
-     */  let audioContext = null;
+     * Polyfill for AudioParam.cancelAndHoldAtTime().
+     *
+     * Firefox does not implement it (Bugzilla #1308431, open since 2016).
+     * Chrome, Edge, and Safari have native implementations, so this is a
+     * no-op there — the typeof guard means we never clobber a native method.
+     *
+     * Approximation note: this holds the param at its value as of *call*
+     * time, not at cancelTime. That is exact for Tone.js's actual usage
+     * (Envelope.triggerRelease and Param.rampTo pass "now") but wrong for
+     * a cancel scheduled in the future during an active ramp. Documented
+     * limitation — do not "fix" by removing, fix by computing the ramp
+     * value at cancelTime if that case ever matters.
+     *
+     * Patching AudioParam.prototype covers params from AudioContext and
+     * OfflineAudioContext alike — they share the prototype.
+     *
+     * This module is side-effect-only. It must execute before any
+     * AudioNode is constructed.
+     */  "undefined" != typeof AudioParam && "function" != typeof AudioParam.prototype.cancelAndHoldAtTime && (AudioParam.prototype.cancelAndHoldAtTime = function(cancelTime) {
+    const heldValue = this.value;
+    return this.cancelScheduledValues(cancelTime), this.setValueAtTime(heldValue, cancelTime), 
+    this;
+ // spec: returns the AudioParam, allows chaining
+    })
+  /**
+     * Firefox does not implement the AudioParam-based AudioListener
+     * properties (positionX/Y/Z, forwardX/Y/Z, upX/Y/Z) — only the
+     * deprecated setPosition()/setOrientation() methods.
+     *
+     * We fake each property with a real AudioParam borrowed from a
+     * ConstantSourceNode, then drive the deprecated setters from their
+     * values once per animation frame.
+     *
+     * Limitation: listener movement becomes k-rate (updated per frame,
+     * ~60Hz), not a-rate. Fine for perceptual listener movement; not
+     * sample-accurate automation. Per-source Panner3D positioning is
+     * unaffected (Firefox supports PannerNode params natively).
+     */;
+  const LISTENER_PARAMS = [ [ "positionX", 0 ], [ "positionY", 0 ], [ "positionZ", 0 ], [ "forwardX", 0 ], [ "forwardY", 0 ], [ "forwardZ", -1 ], [ "upX", 0 ], [ "upY", 1 ], [ "upZ", 0 ] ];
+  let context = hasAudioContext ? createContext() : null;
+  context && setContext(context);
   let A4 = 440;
   /**
-     *  @module p5.sound
-     *  @submodule p5.sound
-     *  @for p5.sound
-     */
-  /**
-     * This is the primary or "base" class for p5.sound.js "nodes."
-     * 
-     * It allows p5.sound.js audio sources and effects to connect to one another. It also allows you to change how loud they are. 
-     * @class p5soundNode
-     * @constructor
-     */
-  class p5soundNode {
-    constructor() {
-      this.node = null, this.ctx = getAudioContext(), this.input = this.ctx.createGain(), 
-      this.output = this.ctx.createGain(), this.output.connect(this.ctx.destination);
-    }
-    /**
-       * Adjust the amplitude of the p5 sound node. 
-       * 
-       * Amplitude is another way of saying "volume" or "loudness."
-       * @method amp
-       * @for p5soundNode
-       * @param {Number} amplitude Set the amplitude between 0 and 1.0. Or, pass in an object such as an oscillator to modulate amplitude with an audio signal.
-       * @example
-       * <div>
-       * <code>
-       * let osc, lfo;
-       * 
-       * function setup() {
-       *   describe("a sketch that demonstrates amplitude modulation with an LFO and sine tone");
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   
-       *   osc = new p5.Oscillator('sine');
-       *   // an LFO stands for 'Low Frequency Oscillator,' they are used often in sound synthesis to create control signals for audio parameters. In the line below, we create an LFO by initializing a slowly moving oscillator which we will use to control the amplitude (or volume) of another sound source.
-       *   lfo = new p5.Oscillator(1);
-       *   lfo.disconnect();
-       *   //comment out the line below to only adjust the source sound amplitude with mouse movements.
-       *   osc.amp(lfo);
-       * }
-       * 
-       * function mousePressed() {
-       *   lfo.start();
-       *   osc.start();
-       * }
-       * 
-       * function draw(){
-       *   background(220);
-       *   text('click to play sound', 0, height/2 - 20, 100);
-       *   text('control lfo with mouseX position', 0, height/2, 100);
-       * 
-       *   let freq = map(mouseX, 0, width, 0, 10);
-       *   lfo.freq(freq);
-       * }
-       * </code>
-       * </div>
-       */    amp(value, p = .1) {
-      if ("object" == typeof value) return void value.connect(this.output.gain);
-      let dbValue = gainToDb(value);
-      this.node.volume.rampTo(dbValue, p);
-    }
-    /**
-       * Connects audio nodes together.  
-       * 
-       * You can connect a node to multiple destinations simultaneously by calling this method multiple times on additional destination nodes.
-       * @method connect
-       * @for p5soundNode
-       * @param {Object} destination The node you would like to connect to.
-       * @example
-       * <div>
-       * <code>
-       * let osc, delay;
-       * let cnv;
-       * 
-       * function setup() {
-       *   describe("a sketch that demonstrates how to connect an audio source node to an effect node");
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   
-       *   osc = new p5.Oscillator('sine');
-       *   delay = new p5.Delay(0.120, 0.65);
-       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
-       *   osc.disconnect();
-       *   //connect the oscillator to the delay effect.
-       *   osc.connect(delay);
-       * }
-       * 
-       * function mousePressed() {
-       *   osc.start();
-       * }
-       * 
-       * function draw(){
-       *   background(220);
-       *   text('click to play sound', 0, height/2 - 20, 100);
-       *   text('control oscillator frequency with mouseX position', 0, height/2, 100);
-       * 
-       *   let freq = map(mouseX, 0, width, 800, 1600);
-       *   osc.freq(freq);
-       * }
-       * </code>
-       * </div>
-       */    connect(destination) {
-      "function" == typeof destination.getNode ? this.output.connect(destination.getNode()) : this.output.connect(destination);
-    }
-    /**
-       * Set the input of an effect node. 
-       * 
-       * @method setInput
-       * @for p5soundNode
-       * @param {Object} input The node you would like to use as an input.
-       * @example
-       * <div>
-       * <code>
-       * let osc, delay;
-       * let cnv;
-       * 
-       * function setup() {
-       *   describe("a sketch that demonstrates how to connect an audio source node to an effect node");
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   
-       *   osc = new p5.Oscillator('sine');
-       *   delay = new p5.Delay(0.120, 0.65);
-       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
-       *   osc.disconnect();
-       *   //connect the oscillator to the delay effect.
-       *   delay.setInput(osc);
-       * }
-       * 
-       * function mousePressed() {
-       *   osc.start();
-       * }
-       * 
-       * function draw(){
-       *   background(220);
-       *   text('click to play sound', 0, height/2 - 20, 100);
-       *   text('control oscillator frequency with mouseX position', 0, height/2, 100);
-       * 
-       *   let freq = map(mouseX, 0, width, 800, 1600);
-       *   osc.freq(freq);
-       * }
-       * </code>
-       * </div>
-       */    setInput(source) {
-      //for p5 nodes
-      "function" != typeof source.getNode && ("function" != typeof source.connect || void 0 === source.output) ? 
-      //for web audio nodes
-      source instanceof AudioNode && source.connect(this.input) : source.connect(this.input);
-      //for tone.js nodes
-        }
-    /**
-       * Disconnect an audio node from the main output.
-       * 
-       * You may want to disconnect your audio node from the main output before you connect it to another effect. It is used in many of the p5.sound.js examples.
-       * @method disconnect
-       * @for p5soundNode
-       * @example
-       * <div>
-       * <code>
-       * instruction = "click to start"
-       *
-       * function setup() {
-       *   describe("a sketch that demonstrates how to disconnect an audio node from the main output destination");
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   osc = new p5.Oscillator('sine');   
-       * }
-       *     
-       * function mousePressed() { 
-       *   osc.start();
-       *   osc.disconnect();
-       *   instruction = "oscillator has started but is disonnected"
-       * }
-       *     
-       * function draw() {
-       *   background(220)
-       *   text(instruction, 0, 10, 100);
-       * }
-       * </code>
-       * </div>
-       */    disconnect() {
-      this.output.disconnect();
-    }
-    /**
-       * A private function that is called when an audio source tries to connect to this node. Called internally by the connect() method. 
-       * @private
-       * @method getNode
-       * @for p5soundNode
-       */    getNode() {
-      return this.input;
-    }
-  }
-  /**
-     *  @module p5.sound
-     *  @submodule p5.sound
-     *  @for p5.sound
-     */
-  /**
-     * Generic methods for p5 sound nodes that GENERATE sound. 
-     * @class p5soundSource
-     * @constructor
-     * @extends p5soundNode
-     */  class p5soundSource extends p5soundNode {
-    constructor() {
-      super(), this.started = !1;
-    }
-    /**
-       * Starts the p5 sound source.
-       * 
-       * Should be called from a user interaction such as MousePressed() in order to adhere to the browser's autoplay policy.
-       * @method start
-       * @for p5soundSource
-       * @example
-       * <div>
-       * <code>
-       * let osc, delay;
-       * let cnv;
-       * 
-       * function setup() {
-       *   describe("a sketch that demonstrates how to connect an audio source node to an effect node");
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   
-       *   osc = new p5.Oscillator('sine');
-       *   delay = new p5.Delay(0.120, 0.65);
-       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
-       *   osc.disconnect();
-       *   //connect the oscillator to the delay effect.
-       *   osc.connect(delay);
-       * }
-       * 
-       * function mousePressed() {
-       *   osc.start();
-       * }
-       * 
-       * function draw(){
-       *   background(220);
-       *   text('click to play sound', 0, height/2 - 20, 100);
-       *   text('control oscillator frequency with mouseX position', 0, height/2, 100);
-       * 
-       *   let freq = map(mouseX, 0, width, 800, 1600);
-       *   osc.freq(freq);
-       * }
-       * </code>
-       * </div>
-       */    start() {
-      this.node.start(), this.started = !0;
-    }
-    /**
-       * Stops the p5 sound source.
-       * @method stop
-       * @for p5soundSource
-       * @example
-       * <div>
-       * <code>
-       * let osc, delay;
-       * let cnv;
-       * let isPlaying = false;
-       * 
-       * function setup() {
-       *   describe("a sketch that demonstrates how to stop and start an audio source node");
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   
-       *   osc = new p5.Oscillator('sine', 800);
-       *   delay = new p5.Delay(0.120, 0.65);
-       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
-       *   osc.disconnect();
-       *   //connect the oscillator to the delay effect.
-       *   osc.connect(delay);
-       * }
-       * 
-       * function mousePressed() {
-       *   if (!isPlaying) {
-       *     osc.start();
-       *     isPlaying = true; 
-       *   }
-       *   else {
-       *     osc.stop();
-       *     isPlaying = false;
-       *   }
-       * }
-       * 
-       * function draw(){
-       *   background(220);
-       *   text('click to stop and start the sound', 0, height/2 - 20, 100);
-       * }
-       * </code>
-       * </div>
-       */    stop() {
-      this.node.stop(), this.started = !1;
-    }
-  }
-  /**
-     *  @module p5.sound
-     *  @submodule p5.sound
-     *  @for p5.sound
-     */
-  /**
-     * This is a base "mixing" class for effects like P5.Reverb and P5.Delay.
-     * 
-     * It all allows you to adjust the balance between a source node's original (dry) or effected (wet) signal.
-     * @class p5soundMixEffect
-     * @constructor
-     * @extends p5soundNode
-     */  class p5soundMixEffect extends p5soundNode {
-    constructor() {
-      super();
-    }
-    /**
-       * Adjusts the balance between the source node's original (dry) or effected (wet) signal.
-       * @method wet
-       * @for p5soundMixEffect
-       * @param {Number} amount a value between 0 (dry) and 1 (wet).
-       * @example
-       * <div>
-       * <code>
-       * let osc, del
-       *
-       * function setup() {
-       *   createCanvas(100, 100);
-       *   osc = new p5.Oscillator();
-       *   osc.disconnect();
-       *   del = new p5.Delay();
-       *   osc.connect(del);
-       *   del.delayTime(0.25);
-       *   del.feedback(0.5);
-       *   //changes the blend between the original and effect signal to 50%
-       *   del.wet(0.5);
-       * }
-       *
-       * function mousePressed() {
-       *   osc.start();
-       * }
-       *
-       * function draw() {
-       *   del.delayTime(map(mouseX, 0, width, 0.01, 0.5));
-       *   //map the blend between effect and dry signal to mouse position
-       *   del.wet(map(mouseY, 0, height, 0.1, 0.9));
-       *   background(220);
-       *   textAlign(CENTER);
-       *   textSize(9);
-       *   text('delay dry/wet: ' + del.wet().toFixed(2), width / 2, height / 2);
-       * }
-       * </code>
-       * </div>
-       */    wet(amount) {
-      return void 0 !== amount ? (this.node.wet.value = clamp(amount, 0, 1), this) : this.node.wet.value;
-    }
-  }
-  /**
      * TimeBase is a flexible encoding of time which can be evaluated to and from a string.
-     */  class TimeBaseClass extends Tone {
+     */
+  class TimeBaseClass extends Tone {
     /**
          * @param context The context associated with the time value. Used to compute
          * Transport and context-relative timing.
@@ -8627,9 +8410,381 @@
       this._internalChannels = [], this;
     }
   }
-  class Gain$2 extends ToneAudioNode {
+  /**
+     * This is the primary or "base" class for p5.sound.js "nodes."
+     *
+     * It allows p5.sound.js audio sources and effects to connect to one another. It also allows you to change how loud they are.
+     * @class p5soundNode
+     * @constructor
+     */
+  class p5soundNode {
     constructor() {
-      const options = optionsFromArguments(Gain$2.getDefaults(), arguments, [ "gain", "units" ]);
+      this.node = null, this.ctx = getAudioContext(), this.input = this.ctx.createGain(), 
+      this.output = this.ctx.createGain(), this.output.connect(this.ctx.destination);
+    }
+    /**
+       * Adjust the amplitude of the p5 sound node. 
+       * 
+       * Amplitude is another way of saying "volume" or "loudness."
+       * @method amp
+       * @for p5soundNode
+       * @param {Number} amplitude Set the amplitude between 0 and 1.0. Or, pass in an object such as an oscillator to modulate amplitude with an audio signal.
+       * @example
+       * <div>
+       * <code>
+       * let osc, lfo;
+       * 
+       * function setup() {
+       *   describe("a sketch that demonstrates amplitude modulation with an LFO and sine tone");
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   
+       *   osc = new p5.Oscillator('sine');
+       *   // an LFO stands for 'Low Frequency Oscillator,' they are used often in sound synthesis to create control signals for audio parameters. In the line below, we create an LFO by initializing a slowly moving oscillator which we will use to control the amplitude (or volume) of another sound source.
+       *   lfo = new p5.Oscillator(1);
+       *   lfo.disconnect();
+       *   //comment out the line below to only adjust the source sound amplitude with mouse movements.
+       *   osc.amp(lfo);
+       * }
+       * 
+       * function mousePressed() {
+       *   lfo.start();
+       *   osc.start();
+       * }
+       * 
+       * function draw(){
+       *   background(220);
+       *   text('click to play sound', 0, height/2 - 20, 100);
+       *   text('control lfo with mouseX position', 0, height/2, 100);
+       * 
+       *   let freq = map(mouseX, 0, width, 0, 10);
+       *   lfo.freq(freq);
+       * }
+       * </code>
+       * </div>
+       */    amp(value, p = .1) {
+      if ("object" == typeof value) return void value.connect(this.output.gain);
+      let dbValue = gainToDb(value);
+      this.node.volume.rampTo(dbValue, p);
+    }
+    /**
+       * Connects audio nodes together.  
+       * 
+       * You can connect a node to multiple destinations simultaneously by calling this method multiple times on additional destination nodes.
+       * @method connect
+       * @for p5soundNode
+       * @param {Object} destination The node you would like to connect to.
+       * @example
+       * <div>
+       * <code>
+       * let osc, delay;
+       * let cnv;
+       * 
+       * function setup() {
+       *   describe("a sketch that demonstrates how to connect an audio source node to an effect node");
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   
+       *   osc = new p5.Oscillator('sine');
+       *   delay = new p5.Delay(0.120, 0.65);
+       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
+       *   osc.disconnect();
+       *   //connect the oscillator to the delay effect.
+       *   osc.connect(delay);
+       * }
+       * 
+       * function mousePressed() {
+       *   osc.start();
+       * }
+       * 
+       * function draw(){
+       *   background(220);
+       *   text('click to play sound', 0, height/2 - 20, 100);
+       *   text('control oscillator frequency with mouseX position', 0, height/2, 100);
+       * 
+       *   let freq = map(mouseX, 0, width, 800, 1600);
+       *   osc.freq(freq);
+       * }
+       * </code>
+       * </div>
+       */    connect(destination) {
+      "function" == typeof destination.getNode ? this.output.connect(destination.getNode()) : this.output.connect(resolveInput(destination));
+    }
+    /**
+       * Set the input of an effect node. 
+       * 
+       * @method setInput
+       * @for p5soundNode
+       * @param {Object} input The node you would like to use as an input.
+       * @example
+       * <div>
+       * <code>
+       * let osc, delay;
+       * let cnv;
+       * 
+       * function setup() {
+       *   describe("a sketch that demonstrates how to connect an audio source node to an effect node");
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   
+       *   osc = new p5.Oscillator('sine');
+       *   delay = new p5.Delay(0.120, 0.65);
+       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
+       *   osc.disconnect();
+       *   //connect the oscillator to the delay effect.
+       *   delay.setInput(osc);
+       * }
+       * 
+       * function mousePressed() {
+       *   osc.start();
+       * }
+       * 
+       * function draw(){
+       *   background(220);
+       *   text('click to play sound', 0, height/2 - 20, 100);
+       *   text('control oscillator frequency with mouseX position', 0, height/2, 100);
+       * 
+       *   let freq = map(mouseX, 0, width, 800, 1600);
+       *   osc.freq(freq);
+       * }
+       * </code>
+       * </div>
+       */    setInput(source) {
+      //for p5 nodes
+      "function" != typeof source.getNode ? 
+      //for Tone.js nodes
+      connect((function(node) {
+        for (;node && !isAudioNode(node) && void 0 !== node.output; ) node = node.output;
+        return node;
+      })(source), resolveInput(this.input)) : source.connect(this.input);
+    }
+    /**
+       * Disconnect an audio node from the main output.
+       * 
+       * You may want to disconnect your audio node from the main output before you connect it to another effect. It is used in many of the p5.sound.js examples.
+       * @method disconnect
+       * @for p5soundNode
+       * @example
+       * <div>
+       * <code>
+       * instruction = "click to start"
+       *
+       * function setup() {
+       *   describe("a sketch that demonstrates how to disconnect an audio node from the main output destination");
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   osc = new p5.Oscillator('sine');   
+       * }
+       *     
+       * function mousePressed() { 
+       *   osc.start();
+       *   osc.disconnect();
+       *   instruction = "oscillator has started but is disonnected"
+       * }
+       *     
+       * function draw() {
+       *   background(220)
+       *   text(instruction, 0, 10, 100);
+       * }
+       * </code>
+       * </div>
+       */    disconnect() {
+      this.output.disconnect();
+    }
+    /**
+       * A private function that is called when an audio source tries to connect to this node. Called internally by the connect() method. 
+       * @private
+       * @method getNode
+       * @for p5soundNode
+       */    getNode() {
+      return this.input;
+    }
+  }
+  /**
+     *  @module p5.sound
+     *  @submodule p5.sound
+     *  @for p5.sound
+     */
+  /**
+     * Generic methods for p5 sound nodes that GENERATE sound. 
+     * @class p5soundSource
+     * @constructor
+     * @extends p5soundNode
+     */  class p5soundSource extends p5soundNode {
+    constructor() {
+      super(), this.started = !1;
+    }
+    /**
+       * Starts a p5 sound source.
+       * 
+       * Must be called from a user interaction such as mousePressed() in order to adhere to the browser's autoplay policy.
+       * @method start
+       * @for p5soundSource
+       * @example
+       * <div>
+       * <code>
+       * let osc, delay;
+       * let cnv;
+       * 
+       * function setup() {
+       *   describe("a sketch that demonstrates how to connect an audio source node to an effect node");
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   
+       *   osc = new p5.Oscillator('sine');
+       *   delay = new p5.Delay(0.120, 0.65);
+       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
+       *   osc.disconnect();
+       *   //connect the oscillator to the delay effect.
+       *   osc.connect(delay);
+       * }
+       * 
+       * function mousePressed() {
+       *   osc.start();
+       * }
+       * 
+       * function draw(){
+       *   background(220);
+       *   text('click to play sound', 0, height/2 - 20, 100);
+       *   text('control oscillator frequency with mouseX position', 0, height/2, 100);
+       * 
+       *   let freq = map(mouseX, 0, width, 800, 1600);
+       *   osc.freq(freq);
+       * }
+       * </code>
+       * </div>
+       */    start() {
+      this.node.start(), this.started = !0;
+    }
+    /**
+       * Stops a p5 sound source.
+       * @method stop
+       * @for p5soundSource
+       * @example
+       * <div>
+       * <code>
+       * let osc, delay;
+       * let cnv;
+       * let isPlaying = false;
+       * 
+       * function setup() {
+       *   describe("a sketch that demonstrates how to stop and start an audio source node");
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   
+       *   osc = new p5.Oscillator('sine', 800);
+       *   delay = new p5.Delay(0.120, 0.65);
+       *   //disconnect the oscillator from the speakers before connecting to the delay effect!
+       *   osc.disconnect();
+       *   //connect the oscillator to the delay effect.
+       *   osc.connect(delay);
+       * }
+       * 
+       * function mousePressed() {
+       *   if (!isPlaying) {
+       *     osc.start();
+       *     isPlaying = true; 
+       *   }
+       *   else {
+       *     osc.stop();
+       *     isPlaying = false;
+       *   }
+       * }
+       * 
+       * function draw(){
+       *   background(220);
+       *   text('click to stop and start the sound', 0, height/2 - 20, 100);
+       * }
+       * </code>
+       * </div>
+       */    stop() {
+      this.node.stop(), this.started = !1;
+    }
+  }
+  /**
+     *  @module p5.sound
+     *  @submodule p5.sound
+     *  @for p5.sound
+     */
+  /**
+     * This is a base "mixing" class for effects like P5.Reverb and P5.Delay.
+     * 
+     * It all allows you to adjust the balance between a source node's original (dry) or effected (wet) signal.
+     * @class p5soundMixEffect
+     * @constructor
+     * @extends p5soundNode
+     */  class p5soundMixEffect extends p5soundNode {
+    constructor() {
+      super();
+    }
+    /**
+       * Adjusts the balance between the source node's original (dry) or effected (wet) signal.
+       * @method wet
+       * @for p5soundMixEffect
+       * @param {Number} amount a value between 0 (dry) and 1 (wet).
+       * @example
+       * <div>
+       * <code>
+       * let osc, del
+       *
+       * function setup() {
+       *   createCanvas(100, 100);
+       *   osc = new p5.Oscillator();
+       *   osc.disconnect();
+       *   del = new p5.Delay();
+       *   osc.connect(del);
+       *   del.delayTime(0.25);
+       *   del.feedback(0.5);
+       *   //changes the blend between the original and effect signal to 50%
+       *   del.wet(0.5);
+       * }
+       *
+       * function mousePressed() {
+       *   osc.start();
+       * }
+       *
+       * function draw() {
+       *   del.delayTime(map(mouseX, 0, width, 0.01, 0.5));
+       *   //map the blend between effect and dry signal to mouse position
+       *   del.wet(map(mouseY, 0, height, 0.1, 0.9));
+       *   background(220);
+       *   textAlign(CENTER);
+       *   textSize(9);
+       *   text('delay dry/wet: ' + del.wet().toFixed(2), width / 2, height / 2);
+       * }
+       * </code>
+       * </div>
+       */    wet(amount) {
+      return void 0 !== amount ? (this.node.wet.value = clamp(amount, 0, 1), this) : this.node.wet.value;
+    }
+  }
+  /**
+     * A thin wrapper around the Native Web Audio GainNode.
+     * The GainNode is a basic building block of the Web Audio
+     * API and is useful for routing audio and adjusting gains.
+     * @category Core
+     * @example
+     * return Tone.Offline(() => {
+     * 	const gainNode = new Tone.Gain(0).toDestination();
+     * 	const osc = new Tone.Oscillator(30).connect(gainNode).start();
+     * 	gainNode.gain.rampTo(1, 0.1);
+     * 	gainNode.gain.rampTo(0, 0.4, 0.2);
+     * }, 0.7, 1);
+     */  class Gain$1 extends ToneAudioNode {
+    constructor() {
+      const options = optionsFromArguments(Gain$1.getDefaults(), arguments, [ "gain", "units" ]);
       super(options), this.name = "Gain", 
       /**
              * The wrapped GainNode.
@@ -8684,7 +8839,7 @@
       /**
              * The public output node
              */
-      this.output = new Gain$2({
+      this.output = new Gain$1({
         context: this.context,
         gain: 0
       }), 
@@ -8957,7 +9112,7 @@
   class Volume extends ToneAudioNode {
     constructor() {
       const options = optionsFromArguments(Volume.getDefaults(), arguments, [ "volume" ]);
-      super(options), this.name = "Volume", this.input = this.output = new Gain$2({
+      super(options), this.name = "Volume", this.input = this.output = new Gain$1({
         context: this.context,
         gain: options.volume,
         units: "decibels"
@@ -9011,7 +9166,7 @@
       const options = optionsFromArguments(DestinationClass.getDefaults(), arguments);
       super(options), this.name = "Destination", this.input = new Volume({
         context: this.context
-      }), this.output = new Gain$2({
+      }), this.output = new Gain$1({
         context: this.context
       }), 
       /**
@@ -10913,9 +11068,9 @@
         // that the initial input is in this range, while leaving room for
         // tempo changes.
         const scaleFactor = 1 / 64 / sourceValue;
-        const scaleBefore = new Gain$2(scaleFactor);
+        const scaleBefore = new Gain$1(scaleFactor);
         const reciprocal = new Pow(-1);
-        const scaleAfter = new Gain$2(scaleFactor);
+        const scaleAfter = new Gain$1(scaleFactor);
         // @ts-ignore
                 source.chain(scaleBefore, reciprocal, scaleAfter), source = scaleAfter, 
         sourceValue = 1 / sourceValue, nodes = [ scaleBefore, reciprocal, scaleAfter ];
@@ -10923,7 +11078,7 @@
       ratio || (
       // get the sync ratio
       ratio = 0 !== signal.getValueAtTime(now) ? signal.getValueAtTime(now) / sourceValue : 0);
-      const ratioSignal = new Gain$2(ratio);
+      const ratioSignal = new Gain$1(ratio);
       // @ts-ignore
             return source.connect(ratioSignal), 
       // @ts-ignore
@@ -11229,9 +11384,9 @@
      * // make and start a 440hz sine tone
      * const osc = new Tone.Oscillator(440, "sine").toDestination().start();
      * @category Source
-     */  class Oscillator$2 extends Source {
+     */  class Oscillator$1 extends Source {
     constructor() {
-      const options = optionsFromArguments(Oscillator$2.getDefaults(), arguments, [ "frequency", "type" ]);
+      const options = optionsFromArguments(Oscillator$1.getDefaults(), arguments, [ "frequency", "type" ]);
       super(options), this.name = "Oscillator", 
       /**
              * the main oscillator
@@ -11314,14 +11469,14 @@
          * with the same values.
          */    _getCachedPeriodicWave() {
       if ("custom" === this._type) {
-        return Oscillator$2._periodicWaveCache.find((description => {
+        return Oscillator$1._periodicWaveCache.find((description => {
           return description.phase === this._phase && (arrayA = description.partials, arrayB = this._partials, 
           arrayA.length === arrayB.length && arrayA.every(((element, index) => arrayB[index] === element)));
           var arrayA, arrayB;
         }));
       }
       {
-        const oscProps = Oscillator$2._periodicWaveCache.find((description => description.type === this._type && description.phase === this._phase));
+        const oscProps = Oscillator$1._periodicWaveCache.find((description => description.type === this._type && description.phase === this._phase));
         return this._partialCount = oscProps ? oscProps.partialCount : this._partialCount, 
         oscProps;
       }
@@ -11347,7 +11502,7 @@
           const periodicWave = this.context.createPeriodicWave(real, imag);
           this._wave = periodicWave, null !== this._oscillator && this._oscillator.setPeriodicWave(this._wave), 
           // set the cache
-          Oscillator$2._periodicWaveCache.push({
+          Oscillator$1._periodicWaveCache.push({
             imag: imag,
             partialCount: this._partialCount,
             partials: this._partials,
@@ -11355,7 +11510,7 @@
             real: real,
             type: this._type,
             wave: this._wave
-          }), Oscillator$2._periodicWaveCache.length > 100 && Oscillator$2._periodicWaveCache.shift();
+          }), Oscillator$1._periodicWaveCache.length > 100 && Oscillator$1._periodicWaveCache.shift();
         }
       }
     }
@@ -11490,7 +11645,7 @@
   }
   /**
      * Cache the periodic waves to avoid having to redo computations
-     */  Oscillator$2._periodicWaveCache = [];
+     */  Oscillator$1._periodicWaveCache = [];
   /**
      *  @module p5.sound
      *  @submodule p5.sound
@@ -11507,6 +11662,7 @@
      * @param {String} [type] type of waveform:
      *                        'sine' (default), 'triangle',
      *                        'sawtooth', 'square'
+     * 
      * @example
      * <div>
      * <code>
@@ -11562,7 +11718,7 @@
       super(), [ "sine", "triangle", "sawtooth", "square" ].includes(frequency) && (tempType = frequency, 
       tempFrequency = [ "sine", "triangle", "sawtooth", "square" ].includes(type) ? 440 : type, 
       type = tempType, frequency = tempFrequency), this.frequency = frequency, this.type = type, 
-      this.node = (new Oscillator$2).connect(this.output), this.node.frequency.value = this.frequency, 
+      this.node = (new Oscillator$1).connect(this.output), this.node.frequency.value = this.frequency, 
       this.node.type = this.type, this.node.volume.value = -6;
     }
     /**
@@ -11672,12 +11828,9 @@
      * }
      * </code>
      * </div>
-     */  var Oscillator$1 = Oscillator;
-  /**
-     * Assert that the number is in the given range.
-     */  class Envelope$2 extends ToneAudioNode {
+     */  class Envelope$1 extends ToneAudioNode {
     constructor() {
-      const options = optionsFromArguments(Envelope$2.getDefaults(), arguments, [ "attack", "decay", "sustain", "release" ]);
+      const options = optionsFromArguments(Envelope$1.getDefaults(), arguments, [ "attack", "decay", "sustain", "release" ]);
       super(options), this.name = "Envelope", 
       /**
              * the signal which is output.
@@ -11934,8 +12087,12 @@
       return super.dispose(), this._sig.dispose(), this;
     }
   }
-  __decorate([ timeRange(0) ], Envelope$2.prototype, "attack", void 0), __decorate([ timeRange(0) ], Envelope$2.prototype, "decay", void 0), 
-  __decorate([ (function(min, max = 1 / 0) {
+  __decorate([ timeRange(0) ], Envelope$1.prototype, "attack", void 0), __decorate([ timeRange(0) ], Envelope$1.prototype, "decay", void 0), 
+  __decorate([ (
+  /**
+     * Assert that the number is in the given range.
+     */
+  function(min, max = 1 / 0) {
     const valueMap = new WeakMap;
     return function(target, propertyKey) {
       Reflect.defineProperty(target, propertyKey, {
@@ -11949,7 +12106,7 @@
         }
       });
     };
-  })(0, 1) ], Envelope$2.prototype, "sustain", void 0), __decorate([ timeRange(0) ], Envelope$2.prototype, "release", void 0);
+  })(0, 1) ], Envelope$1.prototype, "sustain", void 0), __decorate([ timeRange(0) ], Envelope$1.prototype, "release", void 0);
   /**
      * Generate some complex envelope curves.
      */
@@ -12041,10 +12198,10 @@
      * 	ampEnv.triggerAttackRelease("8t");
      * }, 1.5, 1);
      * @category Component
-     */  class AmplitudeEnvelope extends Envelope$2 {
+     */  class AmplitudeEnvelope extends Envelope$1 {
     constructor() {
       super(optionsFromArguments(AmplitudeEnvelope.getDefaults(), arguments, [ "attack", "decay", "sustain", "release" ])), 
-      this.name = "AmplitudeEnvelope", this._gainNode = new Gain$2({
+      this.name = "AmplitudeEnvelope", this._gainNode = new Gain$1({
         context: this.context,
         gain: 0
       }), this.output = this._gainNode, this.input = this._gainNode, this._sig.connect(this._gainNode.gain), 
@@ -12076,323 +12233,7 @@
      * console.log('do an example here');
      * </code>
      * </div>
-     */  var Envelope$1 = class extends p5soundNode {
-    constructor(a = .1, d = .12, s = .1, r = .2) {
-      super(), this.attack = a, this.attackLevel = 1, this.decay = d, this.sustain = s, 
-      this.release = r, this.node = new AmplitudeEnvelope({
-        attack: this.attack,
-        decay: this.decay,
-        sustain: this.sustain,
-        release: this.release
-      });
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
-    }
-    /**
-       * Trigger the envelope and release it after the sustain time.
-       * @method play
-       * @for Envelope
-       * @example
-       * <div>
-       * <code>
-       * let fft, noise, envelope;
-       * 
-       * function setup() {
-       *   createCanvas(100,100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   fill(255, 0, 255);
-       * 
-       *   envelope = new p5.Envelope();
-       *   noise = new p5.Noise();
-       *   noise.disconnect();
-       *   noise.connect(envelope);
-       * 
-       *   fft = new p5.FFT(128);
-       *   envelope.connect(fft);
-       * }
-       * 
-       * function draw() {
-       *   background(220);
-       * 
-       *   // draw the audio spectrum
-       *   let spectrum = fft.analyze();
-       *   noStroke();
-       *   fill(0, 0, 0);
-       *   for (let i = 0; i < spectrum.length; i++) {
-       *     let x = map(i, 0, spectrum.length, 0, width);     
-       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
-       *     rect(x, height, width / spectrum.length, h )
-       *   }
-       *   text('click to play an enveloped noise burst', 10, 20, width - 20);
-       * }
-       * 
-       * function mousePressed() {
-       *   noise.start();
-       *   envelope.play();
-       * }
-       * </code>
-       * </div>
-       */    play() {
-      this.node.triggerAttackRelease(this.sustain);
-    }
-    /**
-       * Trigger the Attack, and Decay portion of the Envelope. Similar to holding
-       * down a key on a piano, but it will hold the sustain level until you let go.
-       * @method triggerAttack
-       * @for Envelope
-       * @example
-       * <div>
-       * <code>
-       * let osc, env;
-       * 
-       * function setup() {
-       *   let cnv = createCanvas(100, 100);
-       *   background(220);
-       *   cnv.mousePressed(playSound);
-       *   cnv.mouseReleased(stopSound);
-       *   textAlign(CENTER);
-       *   textSize(10);
-       *   text('tap to triggerAttack', width/2, height/2);
-       * 
-       *   osc = new p5.Oscillator();
-       *   osc.disconnect();
-       *   env = new p5.Envelope();
-       *   osc.connect(env);
-       * }
-       * 
-       * function playSound() {
-       *   background(0, 255, 255);
-       *   text('release to release', width/2, height/2);
-       *   osc.start();
-       *   env.attackTime(random(0.00, 0.25));
-       *   env.triggerAttack(0.5);
-       * }
-       * 
-       * function stopSound() {
-       *   background(220);
-       *   text('tap to triggerAttack', width/2, height/2);
-       *   env.releaseTime(random(0.1, 0.3));
-       *   env.triggerRelease();
-       * }
-       * </code>
-       * </div>
-       */    triggerAttack() {
-      this.node.triggerAttack();
-    }
-    /**
-       * Trigger the Release of the envelope. Similar to releasing the key on 
-       * a piano and letting the sound fade according to the release level and 
-       * release time. 
-       * @method triggerRelease
-       * @for Envelope
-       * @example
-       * <div>
-       * <code>
-       * let osc, env;
-       * 
-       * function setup() {
-       *   let cnv = createCanvas(100, 100);
-       *   background(220);
-       *   cnv.mousePressed(playSound);
-       *   cnv.mouseReleased(stopSound);
-       *   textAlign(CENTER);
-       *   textSize(10);
-       *   text('tap to triggerAttack', width/2, height/2);
-       * 
-       *   osc = new p5.Oscillator();
-       *   osc.disconnect();
-       *   env = new p5.Envelope();
-       *   osc.connect(env);
-       * }
-       * 
-       * function playSound() {
-       *   background(0, 255, 255);
-       *   text('release to release', width/2, height/2);
-       *   osc.start();
-       *   env.attackTime(random(0.00, 0.25));
-       *   env.triggerAttack(0.5);
-       * }
-       * 
-       * function stopSound() {
-       *   background(220);
-       *   text('tap to triggerAttack', width/2, height/2);
-       *   env.releaseTime(random(0.1, 0.3));
-       *   env.triggerRelease();
-       * }
-       * </code>
-       * </div>
-       */    triggerRelease() {
-      this.node.triggerRelease();
-    }
-    /**
-       * Sets the attack, decay, sustain, and release times of the envelope.
-       * @method setADSR
-       * @for Envelope
-       * @param {Number} attack how quickly the envelope reaches the maximum level
-       * @param {Number} decay how quickly the envelope reaches the sustain level
-       * @param {Number} sustain how long the envelope stays at the decay level
-       * @param {Number} release how quickly the envelope fades out after the sustain level
-       * @example
-       * <div>
-       * <code>
-       * let fft, noise, envelope;
-       *
-       * function setup() {
-       *   createCanvas(100,100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   fill(255, 0, 255);
-       * 
-       *   envelope = new p5.Envelope();
-       *   noise = new p5.Noise();
-       *   noise.disconnect();
-       *   noise.connect(envelope);
-       * 
-       *   fft = new p5.FFT(128);
-       *   envelope.connect(fft);
-       *   //adjust the envelop parameters to create unique sounds
-       *   envelope.setADSR(0.1, 2.1, 1, 3);
-       * }
-       * 
-       * function draw() {
-       *   background(220);
-       * 
-       *   // draw the audio spectrum
-       *   let spectrum = fft.analyze();
-       *   noStroke();
-       *   fill(0, 0, 0);
-       *   for (let i = 0; i < spectrum.length; i++) {
-       *     let x = map(i, 0, spectrum.length, 0, width);     
-       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
-       *     rect(x, height, width / spectrum.length, h )
-       *   }
-       *   text('click to play an enveloped noise burst', 10, 20, width - 20);
-       * }
-       * 
-       * function mousePressed() {
-       *   noise.start();
-       *   envelope.play();
-       * }
-       * </code>
-       * </div>
-       */    setADSR(a, d, s, r) {
-      this.node.attack = a, this.node.decay = d, this.node.sustain = s, this.node.release = r;
-    }
-    /**
-       * Sets the release time of the envelope.
-       * @method releaseTime
-       * @for Envelope
-       * @param {Number} releaseTime the release time of the envelope in seconds 
-       * @example
-       * <div>
-       * <code>
-       * let fft, noise, envelope;
-       *
-       * function setup() {
-       *   createCanvas(100,100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   fill(255, 0, 255);
-       * 
-       *   envelope = new p5.Envelope();
-       *   noise = new p5.Noise();
-       *   noise.disconnect();
-       *   noise.connect(envelope);
-       * 
-       *   fft = new p5.FFT(128);
-       *   envelope.connect(fft);
-       * }
-       * 
-       * function draw() {
-       *   background(220);
-       * 
-       *   // draw the audio spectrum
-       *   let spectrum = fft.analyze();
-       * 
-       *   //move the mouse to change the envelope's release time
-       *   let releaseTime = round(map(mouseX, 0, width, 0.1, 5));
-       *   envelope.releaseTime(releaseTime);
-       * 
-       *   noStroke();
-       *   fill(0, 0, 0);
-       *   for (let i = 0; i < spectrum.length; i++) {
-       *     let x = map(i, 0, spectrum.length, 0, width);     
-       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
-       *     rect(x, height, width / spectrum.length, h )
-       *   }
-       *   text('click to play noise and move mouse to change release time', 10, 10, width - 20);
-       *   text('Release Time: ' + releaseTime, 0, 65, width);
-       * }
-       * 
-       * function mousePressed() {
-       *   noise.start();
-       *   envelope.play();
-       * }
-       */    releaseTime(value) {
-      this.node.release = value;
-    }
-    /**
-       * Sets the attack time of the envelope.
-       * @method attackTime
-       * @for Envelope
-       * @param {Number} attackTime the attack time of the envelope in seconds 
-       * @example
-       * <div>
-       * <code>
-       * let fft, noise, envelope;
-       *
-       * function setup() {
-       *   createCanvas(100,100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   fill(255, 0, 255);
-       * 
-       *   envelope = new p5.Envelope();
-       *   noise = new p5.Noise();
-       *   noise.disconnect();
-       *   noise.connect(envelope);
-       * 
-       *   fft = new p5.FFT(128);
-       *   envelope.connect(fft);
-       * }
-       * 
-       * function draw() {
-       *   background(220);
-       * 
-       *   // draw the audio spectrum
-       *   let spectrum = fft.analyze();
-       * 
-       *   //move the mouse to change the envelope's attack time
-       *   let attackTime = round(map(mouseX, 0, width, 0.01, 0.4), 2);
-       *   envelope.attackTime(attackTime);
-       * 
-       *   noStroke();
-       *   fill(0, 0, 0);
-       *   for (let i = 0; i < spectrum.length; i++) {
-       *     let x = map(i, 0, spectrum.length, 0, width);     
-       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
-       *     rect(x, height, width / spectrum.length, h )
-       *   }
-       *   text('click to play noise and move mouse to change attack time', 10, 10, width - 20);
-       *   text('Attack Time: ' + attackTime, 0, 65, width);
-       * }
-       * 
-       * function mousePressed() {
-       *   noise.start();
-       *   envelope.play();
-       * }
-       * </div>
-       * <code>
-       */    attackTime(value) {
-      this.node.attack = value;
-    }
-  };
+     */  
   /**
      * Wrapper around Web Audio's native [DelayNode](http://webaudio.github.io/web-audio-api/#the-delaynode-interface).
      * @category Core
@@ -12404,9 +12245,10 @@
      * 	// start and stop the pulse
      * 	pulse.start(0).stop(0.01);
      * }, 0.5, 1);
-     */  class Delay$2 extends ToneAudioNode {
+     */
+  class Delay$1 extends ToneAudioNode {
     constructor() {
-      const options = optionsFromArguments(Delay$2.getDefaults(), arguments, [ "delayTime", "maxDelay" ]);
+      const options = optionsFromArguments(Delay$1.getDefaults(), arguments, [ "delayTime", "maxDelay" ]);
       super(options), this.name = "Delay";
       const maxDelayInSeconds = this.toSeconds(options.maxDelay);
       this._maxDelay = Math.max(maxDelayInSeconds, this.toSeconds(options.delayTime)), 
@@ -12515,21 +12357,21 @@
       /**
              * The input which is at full level when fade = 0
              */
-      this.a = new Gain$2({
+      this.a = new Gain$1({
         context: this.context,
         gain: 0
       }), 
       /**
              * The input which is at full level when fade = 1
              */
-      this.b = new Gain$2({
+      this.b = new Gain$1({
         context: this.context,
         gain: 0
       }), 
       /**
              * The output is a mix between `a` and `b` at the ratio of `fade`
              */
-      this.output = new Gain$2({
+      this.output = new Gain$1({
         context: this.context
       }), this._internalChannels = [ this.a, this.b ], this.fade = new Signal({
         context: this.context,
@@ -12576,19 +12418,19 @@
       /**
              * connect the effectSend to the input of hte effect
              */
-      this.effectSend = new Gain$2({
+      this.effectSend = new Gain$1({
         context: this.context
       }), 
       /**
              * connect the output of the effect to the effectReturn
              */
-      this.effectReturn = new Gain$2({
+      this.effectReturn = new Gain$1({
         context: this.context
       }), 
       /**
              * The effect input node
              */
-      this.input = new Gain$2({
+      this.input = new Gain$1({
         context: this.context
       }), 
       /**
@@ -12622,7 +12464,7 @@
      * This is a base-class for feedback effects.
      */  class FeedbackEffect extends Effect$1 {
     constructor(options) {
-      super(options), this.name = "FeedbackEffect", this._feedbackGain = new Gain$2({
+      super(options), this.name = "FeedbackEffect", this._feedbackGain = new Gain$1({
         context: this.context,
         gain: options.feedback,
         units: "normalRange"
@@ -12655,7 +12497,7 @@
      */  class FeedbackDelay extends FeedbackEffect {
     constructor() {
       const options = optionsFromArguments(FeedbackDelay.getDefaults(), arguments, [ "delayTime", "feedback" ]);
-      super(options), this.name = "FeedbackDelay", this._delayNode = new Delay$2({
+      super(options), this.name = "FeedbackDelay", this._delayNode = new Delay$1({
         context: this.context,
         delayTime: options.delayTime,
         maxDelay: options.maxDelay
@@ -12716,92 +12558,7 @@
      * function mouseReleased() {
      *   osc.stop();
      * }
-     */  var Delay$1 = class extends p5soundMixEffect {
-    constructor(d = .25, f = .2) {
-      super(), this.d = d, this.f = f, this.node = new FeedbackDelay(this.d, this.f);
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
-    }
-    /**
-       * Set the delay time in seconds.
-       * @method delayTime
-       * @for Delay
-       * @param {Number} delayTime The delay time in seconds. 
-       * @param {Number} [rampTime] The time in seconds it takes to ramp to the new delay time. 
-       *                            By default it is 0.1 seconds. Setting it to 0 will change 
-       *                            the delay time immediately and demonstrate legacy behavior.
-       * @example
-       * <div>
-       * <code>
-       * let osc, delay, env;
-       *
-       * function setup() {
-       *   let cnv = createCanvas(100, 100);
-       *   background(220);
-       *   textAlign(CENTER);
-       *   textSize(9);
-       *   text('click and drag mouse', width/2, height/2);
-       * 
-       *   osc = new p5.Oscillator('sawtooth');
-       *   osc.amp(0.74);
-       *   env = new p5.Envelope(0.01);
-       *   delay = new p5.Delay(0.12, 0.7);
-       *   
-       *   osc.disconnect();
-       *   osc.connect(env);
-       *   env.disconnect();
-       *   env.connect(delay);
-       * 
-       *   cnv.mousePressed(oscStart);
-       *   cnv.mouseReleased(oscStop);
-       *   cnv.mouseOut(oscStop);
-       *   describe('Tap to play a square wave with delay effect.');
-       * }
-       * 
-       * function oscStart() {
-       *   background(0, 255, 255);
-       *   text('release to hear delay', width/2, height/2);
-       *   osc.start();
-       *   env.triggerAttack();
-       * }
-       * 
-       * function oscStop() {
-       *   background(220);
-       *   text('click and drag mouse', width/2, height/2);
-       *   env.triggerRelease();
-       * } 
-       *   
-       * function draw() {
-       *   
-       *   let dtime = map(mouseX, 0, width, 0.1, 0.5);
-       *   delay.delayTime(dtime);
-       * }
-       */    delayTime(value, rampTime = .1) {
-      //legacy behavior
-      0 != rampTime ? 
-      //new tape emulation behavior
-      this.node.delayTime.rampTo(clamp(value, 0, 1), rampTime) : this.node.delayTime.value = clamp(value, 0, 1);
-    }
-    /**
-       * The amount of feedback in the delay line. Adjusting the feedback amount creates more or less repetitions in the echo effect.
-       * @method feedback
-       * @for Delay
-       * @param {number} feedbackAmount A number between 0 and 0.99.
-       */    feedback(value) {
-      this.node.feedback.rampTo(clamp(value, 0, .99), .1);
-    }
-    /**
-       * Process an input signal with a delay effect.
-       * @method process
-       * @for Delay
-       * @param {Object} unit A p5.sound source such as an Oscillator, Soundfile, or AudioIn object. 
-       * @param {Number} delayTime The amount of delay in seconds. A number between 0 and 1.
-       * @param {Number} feedback The amount of feedback. A number between 0 and 1.
-       */    process(input, delayTime, feedback) {
-      this.node.delayTime.value = delayTime, this.node.feedback.value = feedback, input.getNode().connect(this.node);
-    }
-  };
+     */  
   /**
      * Merge brings multiple mono input channels into a single multichannel output channel.
      *
@@ -12812,7 +12569,8 @@
      * // and noise in the right channel
      * const noise = new Tone.Noise().connect(merge, 0, 1).start();;
      * @category Component
-     */  class Merge extends ToneAudioNode {
+     */
+  class Merge extends ToneAudioNode {
     constructor() {
       const options = optionsFromArguments(Merge.getDefaults(), arguments, [ "channels" ]);
       super(options), this.name = "Merge", this._merger = this.output = this.input = this.context.createChannelMerger(options.channels);
@@ -12989,9 +12747,9 @@
      * // start the autofilter LFO
      * autoFilter.start();
      * @category Source
-     */  class Noise$2 extends Source {
+     */  class Noise$1 extends Source {
     constructor() {
-      const options = optionsFromArguments(Noise$2.getDefaults(), arguments, [ "type" ]);
+      const options = optionsFromArguments(Noise$1.getDefaults(), arguments, [ "type" ]);
       super(options), this.name = "Noise", 
       /**
              * Private reference to the source
@@ -13153,9 +12911,9 @@
      * Copyright (c) 2014 Alan deLespinasse Apache 2.0 License.
      *
      * @category Effect
-     */  class Reverb$2 extends Effect$1 {
+     */  class Reverb$1 extends Effect$1 {
     constructor() {
-      const options = optionsFromArguments(Reverb$2.getDefaults(), arguments, [ "decay" ]);
+      const options = optionsFromArguments(Reverb$1.getDefaults(), arguments, [ "decay" ]);
       super(options), this.name = "Reverb", 
       /**
              * Convolver node
@@ -13199,17 +12957,17 @@
         const previousReady = this.ready;
         // create a noise burst which decays over the duration in each channel
                 const context = new OfflineContext(2, this._decay + this._preDelay, this.context.sampleRate);
-        const noiseL = new Noise$2({
+        const noiseL = new Noise$1({
           context: context
         });
-        const noiseR = new Noise$2({
+        const noiseR = new Noise$1({
           context: context
         });
         const merge = new Merge({
           context: context
         });
         noiseL.connect(merge, 0, 0), noiseR.connect(merge, 0, 1);
-        const gainNode = new Gain$2({
+        const gainNode = new Gain$1({
           context: context
         }).toDestination();
         merge.connect(gainNode), noiseL.start(0), noiseR.start(0), 
@@ -13236,7 +12994,7 @@
   /**
      * Add reverb to a sound.
      * 
-     * Reverb is an effect that is used commonly in electronic sound production. It makes input sound like it is in an actual space. Large spaces have longer decay times
+     * Reverb is an effect that is used commonly in electronic sound production. It makes input sound like it is in an actual space. Large spaces have longer decay times, while smaller spaces produce less acoustic reflections and therefore have less distinct reverb characteristics.
      * @class Reverb
      * @constructor
      * @extends p5soundMixEffect
@@ -13281,68 +13039,13 @@
      * }
      * </code>
      * </div>
-     */  var Reverb$1 = class extends p5soundMixEffect {
-    constructor(decayTime) {
-      super(), this.decayTime = decayTime || 10, this.node = new Reverb$2(this.decayTime);
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
-    }
-    /**
-       * Set the decay time of the reverb. A longer decay time makes the input sound more cavernous.
-       * @method set
-       * @for Reverb
-       * @param {Number} time Decay time of the reverb in seconds.
-       * @example
-       * <div>
-       * <code>
-       * let sample, reverb
-       * let randomTime = 0;
-       * 
-       * async function setup() {
-       *   sample = await loadSound("../../sounds/drums.mp3");
-       *   sample.loop(true);
-       *   let cnv = createCanvas(100, 100);
-       *   describe("a sketch that plays processes an audio file with a reverb effect.");
-       *   cnv.mousePressed(playSound);
-       *   
-       *   reverb = new p5.Reverb(3);
-       *   sample.disconnect();
-       *   sample.connect(reverb);
-       *   
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       * }
-       * 
-       * function playSound() {
-       *   if (!sample.isPlaying()) {
-       *     sample.play();
-       *     randomTime = random(0.1, 3);
-       *     reverb.set(randomTime);
-       *   }
-       *   else {
-       *     randomTime = random(0.1, 8);
-       *     reverb.set(randomTime);
-       *   }
-       * }
-       * 
-       * function draw() {
-       *   background(220);
-       *   text("click to play sound and change the decay time", 0, 20, width);
-       *   text("Decay Time: " + randomTime.toFixed(2), width / 2, 80);
-       * }
-       * </code>
-       * </div>
-       */    set(t) {
-      this.node.decay = t;
-    }
-  };
+     */  
   /**
      * Thin wrapper around the native Web Audio [BiquadFilterNode](https://webaudio.github.io/web-audio-api/#biquadfilternode).
      * BiquadFilter is similar to {@link Filter} but doesn't have the option to set the "rolloff" value.
      * @category Component
-     */  class BiquadFilter extends ToneAudioNode {
+     */
+  class BiquadFilter extends ToneAudioNode {
     constructor() {
       const options = optionsFromArguments(BiquadFilter.getDefaults(), arguments, [ "frequency", "type" ]);
       super(options), this.name = "BiquadFilter", this._filter = this.context.createBiquadFilter(), 
@@ -13419,7 +13122,11 @@
      *  @for p5.sound
      */
   /**
-     * Filter the frequency range of a sound.
+     * Filter the frequency range of a sound. 
+     * 
+     * Previously called p5.Filter, this class can be used to create lowpass, highpass, and bandpass filters. It can also be used to create more complex filters like notch, allpass, and peaking filters.
+     * 
+     * Additionally, you can create a lowpass, highpass, or bandpass filter using the LowPass, HighPass, and BandPass classes directly.
      * @class Biquad
      * @constructor
      * @extends p5soundNode
@@ -13438,7 +13145,7 @@
      *   cnv.mousePressed(makeNoise);
      *   fill(255, 0, 255);
      * 
-     *   filterEffect = new p5.BandPass();
+     *   filterEffect = new p5.Biquad(8000, 'bandpass');
      *   noise = new p5.Noise();
      *   noise.disconnect();
      *   noise.connect(filterEffect);
@@ -13486,10 +13193,8 @@
      * </div>
      */  class Biquad extends p5soundNode {
     constructor(c = 800, t = "lowpass") {
-      super(), this.type = t, this.cutoff = c, this.node = new BiquadFilter(this.cutoff, this.type);
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
+      super(), this.type = t, this.cutoff = c, this.node = new BiquadFilter(this.cutoff, this.type), 
+      this.input.connect(resolveInput(this.node)), this.node.connect(this.output);
     }
     /**
        * Controls either width of a bandpass frequency, or the resonance of a low/highpass cutoff frequency.
@@ -13816,12 +13521,13 @@
      * }
      * </code>
      * </div>
-     */  var Biquad$1 = Biquad;
+     */  
   /**
      * AudioToGain converts an input in AudioRange [-1,1] to NormalRange [0,1].
      * @see {@link GainToAudio}.
      * @category Signal
-     */  class AudioToGain extends SignalOperator {
+     */
+  class AudioToGain extends SignalOperator {
     constructor() {
       super(...arguments), this.name = "AudioToGain", 
       /**
@@ -13868,7 +13574,7 @@
       /**
              * the summing node
              */
-      this._sum = new Gain$2({
+      this._sum = new Gain$1({
         context: this.context
       }), this.input = this._sum, this.output = this._sum, 
       /**
@@ -13910,7 +13616,7 @@
       /**
              * Indicates if the value should be overridden on connection
              */
-      this.override = !1, this._mult = this.input = this.output = new Gain$2({
+      this.override = !1, this._mult = this.input = this.output = new Gain$1({
         context: this.context,
         minValue: options.minValue,
         maxValue: options.maxValue
@@ -13988,7 +13694,7 @@
       /**
              * The gain node which connects the constant source to the output
              */
-      this._gain = new Gain$2({
+      this._gain = new Gain$1({
         context: this.context
       }), 
       /**
@@ -14042,8 +13748,8 @@
       // @ts-ignore
       this._is = Param.prototype._is, 
       // @ts-ignore
-      this._clampValue = Param.prototype._clampValue, this._oscillator = new Oscillator$2(options), 
-      this.frequency = this._oscillator.frequency, this._amplitudeGain = new Gain$2({
+      this._clampValue = Param.prototype._clampValue, this._oscillator = new Oscillator$1(options), 
+      this.frequency = this._oscillator.frequency, this._amplitudeGain = new Gain$1({
         context: this.context,
         gain: options.amplitude,
         units: "normalRange"
@@ -14066,7 +13772,7 @@
       this.phase = options.phase;
     }
     static getDefaults() {
-      return Object.assign(Oscillator$2.getDefaults(), {
+      return Object.assign(Oscillator$1.getDefaults(), {
         amplitude: 1,
         frequency: "4n",
         max: 1,
@@ -14193,7 +13899,7 @@
       const options = optionsFromArguments(PitchShift.getDefaults(), arguments, [ "pitch" ]);
       super(options), this.name = "PitchShift", this._frequency = new Signal({
         context: this.context
-      }), this._delayA = new Delay$2({
+      }), this._delayA = new Delay$1({
         maxDelay: 1,
         context: this.context
       }), this._lfoA = new LFO({
@@ -14201,7 +13907,7 @@
         min: 0,
         max: .1,
         type: "sawtooth"
-      }).connect(this._delayA.delayTime), this._delayB = new Delay$2({
+      }).connect(this._delayA.delayTime), this._delayB = new Delay$1({
         maxDelay: 1,
         context: this.context
       }), this._lfoB = new LFO({
@@ -14218,7 +13924,7 @@
         max: 1,
         type: "triangle",
         phase: 90
-      }).connect(this._crossFade.fade), this._feedbackDelay = new Delay$2({
+      }).connect(this._crossFade.fade), this._feedbackDelay = new Delay$1({
         delayTime: options.delayTime,
         context: this.context
       }), this.delayTime = this._feedbackDelay.delayTime, readOnly(this, "delayTime"), 
@@ -14291,7 +13997,7 @@
      * @example
      * <div>
      * <code>
-     * let cnv, pitchShifter;
+     * let pitchShifter;
      *  
      * async function setup() {
      *   describe('a sketch that pitches the microphone input up an octave');
@@ -14312,102 +14018,7 @@
      * }
      * </code>
      * </div>
-     */  var PitchShifter$1 = class extends p5soundNode {
-    constructor(shiftValue = 1) {
-      super(), this.node = new PitchShift(shiftValue);
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
-    }
-    /**
-         * Shift the pitch of the source audio.
-         * @method shift
-         * @for PitchShifter
-         * @param {Number} pitchValue amount of semitones to shift the pitch
-         * @example
-         * <div>
-         * <code>
-         * let cnv, pitchShifter;
-         *
-         * async function setup() {
-         *   describe('a sketch that pitches the microphone input up an octave');
-         *   createCanvas(100, 100);
-         *   background(220);
-         *   textAlign(CENTER);
-         *   textSize(9);
-         *   textWrap(WORD)
-         *   text('click to play sound', width/2, height/2);
-         *   mic = new p5.AudioIn();
-         *   pitchShifter = new p5.PitchShifter(12);
-         *   mic.disconnect();
-         *   mic.connect(pitchShifter);
-         * }
-         * 
-         * function mousePressed () {
-         *   mic.start();
-         *   //shift the input audio up a random number of semitones
-         *   pitchShifter.shift(round(random(1, 12)));
-         * }
-         * </code>
-         * </div>
-         */    shift(value) {
-      void 0 !== value && (this.node.pitch = value);
-    }
-  };
-  /**
-     *  @module p5.sound
-     *  @submodule p5.sound
-     *  @for p5.sound
-     */
-  /**
-     * Generate a gain node to use for mixing and main volume.
-     * @class Gain
-     * @constructor
-     * @extends p5soundNode
-     * @example
-     * <div>
-     * <code>
-     * let cnv, soundFile, osc, gain;
-     * 
-     * function preload() {
-     *   soundFile = loadSound('assets/Damscray_DancingTiger.mp3');
-     * }
-     * 
-     * function setup() {
-     *   cnv = createCanvas(100, 100);
-     *   cnv.mousePressed(playSound);
-     *   background(220);
-     *   gain = new p5.Gain(0.74);
-     *   osc = new p5.Oscillator();
-     *   osc.amp(0.74);
-     *   osc.disconnect();
-     *   soundFile.loop();
-     *   soundFile.disconnect();
-     * 
-     *   //connect both sound sources to gain node
-     *   soundFile.connect(gain);
-     *   osc.connect(gain);
-     * }
-     * 
-     * function playSound() {
-     *   soundFile.play();
-     *   osc.play();
-     * }
-     * 
-     * function draw() {
-     *   let level = map(mouseX, 0, width, 0, 1);
-     *   gain.amp(level);
-     * }
-     * </code>
-     * </div>
-     */  var Gain$1 = class extends p5soundNode {
-    constructor(value = 1) {
-      super(), this.node = new Gain$2(value);
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
-    }
-  };
+     */  
   /**
      * Split splits an incoming signal into the number of given channels.
      *
@@ -14415,7 +14026,8 @@
      * const split = new Tone.Split();
      * // stereoSignal.connect(split);
      * @category Component
-     */  class Split extends ToneAudioNode {
+     */
+  class Split extends ToneAudioNode {
     constructor() {
       const options = optionsFromArguments(Split.getDefaults(), arguments, [ "channels" ]);
       super(options), this.name = "Split", this._splitter = this.input = this.output = this.context.createChannelSplitter(options.channels), 
@@ -14445,7 +14057,7 @@
       /**
              * The buffer that the FFT data is written to
              */
-      this._buffers = [], this.input = this.output = this._gain = new Gain$2({
+      this._buffers = [], this.input = this.output = this._gain = new Gain$1({
         context: this.context
       }), this._split = new Split({
         context: this.context,
@@ -14607,7 +14219,7 @@
   /**
      * Get the current amplitude or 'loudness' of a sound.
      * 
-     * Useful for audio-reactive visualizations or analysis.
+     * Useful for audio-responsive visualizations or analysis.
      * @class Amplitude
      * @constructor
      * @extends p5soundNode
@@ -14616,17 +14228,14 @@
      * <div>
      * <code>
      * let sound, amp, cnv;
-     *   
-     * function preload() {
-     *   //replace this sound with something local with rights to distribute
-     *   sound = loadSound('/assets/Damscray_DancingTiger.mp3');
-     * }
-     * 
-     * function setup() {
+     *
+     * async function setup() {
      *   cnv = createCanvas(100, 100);
      *   cnv.mousePressed(playSound);
      *   textAlign(CENTER);
      *   fill(255);
+     *   //replace this sound with something local with rights to distribute
+     *   sound = await loadSound('/assets/Damscray_DancingTiger.mp3');
      *   amp = new p5.Amplitude();
      *   sound.connect(amp);
      * }
@@ -14644,179 +14253,15 @@
      * }
      * </code>
      * </div>
-     */  var Amplitude$1 = class extends p5soundNode {
-    constructor(smoothing = 0) {
-      super(), this.node = new Meter({
-        normalRange: !0,
-        smoothing: smoothing
-      });
-      let toneInput = this.node.input;
-      for (;toneInput && toneInput.input; ) toneInput = toneInput.input;
-      this.input.connect(toneInput);
-    }
-    /**
-       * Connect an audio source to the amplitude object.
-       * @method setInput
-       * @for Amplitude
-       * @param {Object} input - An object that has audio output.
-       * @example
-       * <div>
-       * <code>
-       * let amplitude = 0;
-       * 
-       * async function setup() {
-       *   sample = await loadSound("assets/drums.mp3");
-       *   sample.loop(true);
-       * 
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(8);
-       *   describe("a sketch that demonstrates setting the input for amplitude analysis");
-       * 
-       *   analyze = new p5.Amplitude();
-       *   //sample.connect(analyze);
-       *   analyze.setInput(sample);
-       * }
-       * 
-       * function draw() {
-       *   background(amplitude * 512, 0, 0);
-       *   
-       *   amplitude = analyze.getLevel();
-       *   
-       *   fill(255);
-       *   if (!sample.isPlaying()) {
-       *     text("click to play the sound, move your mouse to adjust smoothing", 0, 20, width);
-       *   }
-       *   else {
-       *     text("Amplitude: " + amplitude.toFixed(2), 0, 20, width);
-       *   }
-       * }
-       * 
-       * function mousePressed() {
-       *   if(!sample.isPlaying()) {
-       *     sample.play();
-       *   }
-       *   else {
-       *     sample.stop();
-       *   }
-       * }
-       * </code>
-       * </div>
-       */    setInput(input) {
-      input.getNode().connect(this.node);
-    }
-    /**
-       * Get the current amplitude value of a sound.
-       * @method getLevel
-       * @for Amplitude
-       * @return {Number} Amplitude level (volume) of a sound.
-       * @example
-       * <div>
-       * <code>
-       * let amplitude = 0;
-       * 
-       * async function setup() {
-       *   sample = await loadSound("assets/drums.mp3");
-       *   sample.loop(true);
-       * 
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(8);
-       *   describe("a sketch that visualizes the loudness of a soundfile");
-       * 
-       *   analyze = new p5.Amplitude();
-       *   sample.connect(analyze);
-       * }
-       * 
-       * function draw() {
-       *   background(amplitude * 512, 0, 0);
-       *   amplitude = analyze.getLevel();
-       *   fill(255);
-       *   if (!sample.isPlaying()) {
-       *     text("click to play the sound", 0, 20, width);
-       *   }
-       *   else {
-       *     text("Amplitude: " + amplitude.toFixed(2), 0, 20, width);
-       *   }
-       * }
-       * 
-       * function mousePressed() {
-       *   if(!sample.isPlaying()) {
-       *     sample.play();
-       *   }
-       *   else {
-       *     sample.stop();
-       *   }
-       * }
-       * </code>
-       * </div>
-       */    getLevel() {
-      return this.node.getValue();
-    }
-    /**
-       * Get the current amplitude value of a sound.
-       * @method smooth
-       * @for Amplitude
-       * @param {Number} Smooth Amplitude analysis by averaging with the last analysis frame. Off by default.
-       * @example
-       * <div>
-       * <code>
-       * let amplitude = 0;
-       * 
-       * async function setup() {
-       *   sample = await loadSound("assets/drums.mp3");
-       *   sample.loop(true);
-       * 
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(8);
-       *   describe("a sketch that visualizes the loudness of a soundfile with smoothing control");
-       * 
-       *   analyze = new p5.Amplitude();
-       *   sample.connect(analyze);
-       * }
-       * 
-       * function draw() {
-       *   background(amplitude * 512, 0, 0);
-       *   
-       *   amplitude = analyze.getLevel();
-       *   
-       *   fill(255);
-       *   if (!sample.isPlaying()) {
-       *     text("click to play the sound, move your mouse to adjust smoothing", 0, 20, width);
-       *   }
-       *   else {
-       *     text("Amplitude: " + amplitude.toFixed(2), 0, 20, width);
-       *   }
-       *   smoothing = map(mouseX, 0, width, 0, 1);
-       *   analyze.smooth(smoothing);
-       *   text("Smoothing: " + smoothing.toFixed(2), 0, 60, width);
-       * }
-       * 
-       * function mousePressed() {
-       *   if(!sample.isPlaying()) {
-       *     sample.play();
-       *   }
-       *   else {
-       *     sample.stop();
-       *   }
-       * }
-       * </code>
-       * </div>
-       */    smooth(s) {
-      this.node.smoothing = s;
-    }
-  };
+     */  
   /**
      * Get the current frequency data of the connected audio source using a fast Fourier transform.
      * Read more about FFT algorithms on [Wikipedia] (https://en.wikipedia.org/wiki/Fast_Fourier_transform).
      * @category Component
-     */  class FFT$2 extends MeterBase {
+     */
+  class FFT$1 extends MeterBase {
     constructor() {
-      const options = optionsFromArguments(FFT$2.getDefaults(), arguments, [ "size" ]);
+      const options = optionsFromArguments(FFT$1.getDefaults(), arguments, [ "size" ]);
       super(options), this.name = "FFT", this.normalRange = options.normalRange, this._analyser.type = "fft", 
       this.size = options.size;
     }
@@ -14949,122 +14394,7 @@
      * }
      * </code>
      * </div>
-     */  var FFT$1 = class extends p5soundNode {
-    constructor(fftSize = 32) {
-      super(), this.fftSize = fftSize, this.analyzer = new FFT$2({
-        size: this.fftSize,
-        normalRange: !0
-      }), this.samples = new Waveform, 
-      //creates a single gain node to connect to for the analyzer and waveform
-      this.node = new Gain$2(1), this.node.connect(this.analyzer), this.node.connect(this.samples);
-      let toneInput = this.node.input;
-      for (;toneInput && toneInput.input; ) toneInput = toneInput.input;
-      this.input.connect(toneInput);
-    }
-    /**
-         * Returns the frequency spectrum of the input signal.
-         * @method analyze
-         * @for FFT
-         * @returns {Array} Array of amplitude values from 0 to 1.
-         */    analyze() {
-      return this.analyzer.getValue();
-    }
-    /**
-         * Returns an array of sample values from the input audio.
-         * @method waveform
-         * @for FFT
-         * @return {Array} Array of sample values from -1 to -1.
-         */    waveform() {
-      return this.samples.getValue();
-    }
-  };
-  /**
-     *  @module p5.sound
-     *  @submodule p5.sound
-     *  @for p5.sound
-     */
-  /**
-     * Generate a static noise source.
-     * 
-     * Noise is a useful tool in sound synthesis. It can emulate ocean or wind sounds. It can also be used to create percussive or other musical sounds when connected to other sound effects like filters and envelopes. There are several types of noise which differ in perceived "brightness."
-     * @class Noise
-     * @constructor
-     * @extends p5soundSource
-     * @param {String} [type] the type of noise (white, pink, brown)
-     * @example
-     * <div>
-     * <code>
-     * let noise, filt, cnv;
-     *
-     * function setup() {
-     *   cnv = createCanvas(100, 100);
-     *   textAlign(CENTER);
-     *   textWrap(WORD)
-     *   cnv.mousePressed(startNoise);
-     *   noise = new p5.Noise('white');
-     *   filt = new p5.Biquad(900, 'lowpass');
-     *   noise.disconnect();
-     *   noise.connect(filt);
-     * }
-     *  
-     * function startNoise() {
-     *   noise.start();
-     * }
-     *
-     * function draw() {
-     *   background('cyan');
-     *   text('click to hear the ocean', 0, 20, 100);
-     * }
-     * </code>
-     * </div>
-     */  var Noise$1 = class extends p5soundSource {
-    constructor(type) {
-      super(), void 0 === type && (type = "white"), this.node = (new Noise$2).connect(this.output), 
-      this.node.type = type;
-    }
-    /**
-       * Changes the type of noise function.
-       * 
-       * White noise is brighter and more "full spectrum" while 'pink' and 'brown' noise is a bit darker.
-       * @method type
-       * @for Noise
-       * @param {String} type the type of noise (white, pink, brown)
-       * @example 
-       * <div>
-       * <code>
-       * let noise, env, cnv;
-       * let types = ['white', 'pink', 'brown'];
-       * let noiseType = 'brown';
-       * 
-       * function setup() {
-       *   cnv = createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   cnv.mousePressed(start);
-       *   noise = new p5.Noise(noiseType);
-       *   env = new p5.Envelope(0.01, 0.1, 0.15, 0.5);
-       *   noise.disconnect();
-       *   noise.connect(env);
-       *   noise.start();
-       * }
-       * 
-       * function start() {
-       *   noiseType = random(types);
-       *   noise.type(noiseType);
-       *   env.play();
-       * }
-       * 
-       * function draw() {
-       *   background(noiseType);
-       *   text('tap to play', width/2, 20);
-       *   let txt = 'type: ' + noiseType;
-       *   text(txt, width/2, 40);
-       * }
-       * </div>
-       * </code>
-       */    type(t) {
-      this.node.type = t;
-    }
-  };
+     */  
   /**
      * Panner is an equal power Left/Right Panner. It is a wrapper around the StereoPannerNode.
      * @example
@@ -15075,9 +14405,10 @@
      * 	const osc = new Tone.Oscillator(100).connect(panner).start();
      * }, 0.5, 2);
      * @category Component
-     */  class Panner$2 extends ToneAudioNode {
+     */
+  class Panner$1 extends ToneAudioNode {
     constructor() {
-      const options = optionsFromArguments(Panner$2.getDefaults(), arguments, [ "pan" ]);
+      const options = optionsFromArguments(Panner$1.getDefaults(), arguments, [ "pan" ]);
       super(options), this.name = "Panner", 
       /**
              * the panner node
@@ -15122,15 +14453,12 @@
        * <div>
        * <code>
        * let panner, lfo, soundfile, cnv;
-       * 
-       * function preload() {
-       *   soundfile = loadSound('/assets/beat.mp3');
-       * }
-       * 
-       * function setup() {
+       *
+       * async function setup() {
        *   createCanvas(100, 100);
        *   describe("a sketch that pans a sound source to the left speaker channel")
        *   background(220);
+       *   soundfile = await loadSound('/assets/beat.mp3');
        *   panner = new p5.Panner(-1);
        *   soundfile.loop();
        *   soundfile.disconnect();
@@ -15142,60 +14470,14 @@
        * }
        * </code>
        * </div>
-       */  var Panner$1 = class extends p5soundNode {
-    constructor(amount = 0) {
-      super(), this.node = new Panner$2(amount);
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
-    }
-    /**
-         * Pan a sound source left or right with a value or signal.
-         * @method pan
-         * @for Panner
-         * @param {Number, Object} panAmount Sets the pan position of the sound source. Can be a value between -1 and 1 or an audio rate signal such as an LFO.
-         * @example
-         * <div>
-         * <code>
-         * let panner, lfo, soundfile, cnv;
-         * 
-         * function preload() {
-         *   soundfile = loadSound('/assets/beat.mp3');
-         * }
-         * 
-         * function setup() {
-         *   createCanvas(100, 100);
-         *   describe("a sketch that pans a sound source between the left and right speaker channels");
-         *   background(220);
-         *   panner = new p5.Panner();
-         *   lfo = new p5.Oscillator(1);
-         *   //disconnect lfo from speakers because we don't want to hear it!
-         *   lfo.disconnect();
-         * 
-         *   //connect the panner to an LFO to control the panning effect
-         *   panner.pan(lfo);
-         * 
-         *   soundfile.loop();
-         *   soundfile.disconnect();
-         *   soundfile.connect(panner);
-         * }
-         * 
-         * function mousePressed() {
-         *   lfo.start();
-         *   soundfile.start();
-         * }
-         * </code>
-         * </div>
-         */    pan(amount) {
-      "object" != typeof amount ? this.node.pan.rampTo(clamp(amount, -1, 1), .01) : amount.output.connect(this.node.pan.input);
-    }
-  };
+       */  
   /**
      * Tone.Listener is a thin wrapper around the AudioListener. Listener combined
      * with {@link Panner3D} makes up the Web Audio API's 3D panning system. Panner3D allows you
      * to place sounds in 3D and Listener allows you to navigate the 3D sound environment from
      * a first-person perspective. There is only one listener per audio context.
-     */  class ListenerClass extends ToneAudioNode {
+     */
+  class ListenerClass extends ToneAudioNode {
     constructor() {
       super(...arguments), this.name = "Listener", this.positionX = new Param({
         context: this.context,
@@ -15259,9 +14541,9 @@
      * A spatialized panner node which supports equalpower or HRTF panning.
      * @category Component
      */
-  class Panner3D$2 extends ToneAudioNode {
+  class Panner3D$1 extends ToneAudioNode {
     constructor() {
-      const options = optionsFromArguments(Panner3D$2.getDefaults(), arguments, [ "positionX", "positionY", "positionZ" ]);
+      const options = optionsFromArguments(Panner3D$1.getDefaults(), arguments, [ "positionX", "positionY", "positionZ" ]);
       super(options), this.name = "Panner3D", this._panner = this.input = this.output = this.context.createPanner(), 
       // set some values
       this.panningModel = options.panningModel, this.maxDistance = options.maxDistance, 
@@ -15422,16 +14704,13 @@
      * let vY;
      * let vZ;
      * 
-     * function preload() {
-     *   soundSource = loadSound('/assets/beat.mp3');
-     *   font = loadFont('/assets/SourceSansPro-Regular.otf');
-     * }
-     * 
-     * function setup() {
+     * async function setup() {
      *   describe(
      *     'A 3D shape with a sound source attached to it. The sound source is spatialized using the Panner3D class. Click to play the sound.'
      *   );
      *   cnv = createCanvas(100, 100, WEBGL);
+     *   soundSource = await loadSound('/assets/beat.mp3');
+     *   font = await loadFont('/assets/SourceSansPro-Regular.otf');
      *   cnv.mousePressed(playSound);
      * 
      *   camera(0, 0, 0, 0, 0, 1);
@@ -15495,88 +14774,7 @@
      * }
      * </code>
      * </div>
-     */  var Panner3D$1 = class extends p5soundNode {
-    constructor() {
-      super(), this.node = new Panner3D$2({
-        coneInnerAngle: 360,
-        coneOuterAngle: 360,
-        coneOuterGain: 1,
-        positionX: 0,
-        positionY: 0,
-        positionZ: 0
-      });
-      const toneInput = this.node.input.input ?? this.node.input;
-      const toneOutput = this.node.output.output ?? this.node.output;
-      this.input.connect(toneInput), toneOutput.connect(this.output);
-    }
-    /**
-       * Connects an input source to the 3D panner.
-       * @method process
-       * @for Panner3D
-       * @param {Object} input an input source to process with the 3D panner.
-       */    process(input) {
-      input.getNode().connect(this.node);
-    }
-    /**
-       * Set the x, y, and z position of the 3D panner.
-       * @method set
-       * @for Panner3D
-       * @param {Number} xPosition the x coordinate of the panner.
-       * @param {Number} yPosition the y coordinate of the panner.
-       * @param {Number} zPosition the z coordinate of the panner.
-       */    set(x, y, z) {
-      this.node.positionX.rampTo(x, .01), this.node.positionY.rampTo(y, .01), this.node.positionZ.rampTo(z, .01);
-    }
-    /**
-       * The rolloff rate of the panner.
-       * @method setFalloff
-       * @for Panner3D
-       * @param {Number} rolloffFactor 
-       * @param {Number} maxDistance 
-       */    setFalloff(rolloffFactor, maxDistance) {
-      this.node.rolloffFactor = rolloffFactor, this.node.maxDistance = maxDistance;
-    }
-    /**
-       * Set the maximum distance of the panner.
-       * @method maxDist
-       * @for Panner3D
-       * @param {Number} distance the maximum distance that the sound source can be heard from.
-       */    maxDist(d) {
-      this.node.maxDistance = d;
-    }
-    /**
-       * Set the rolloff rate of the panner.
-       * @method rolloff
-       * @for Panner3D
-       * @param {Number} r the rolloff rate of the panner.
-       */    rolloff(r) {
-      this.node.rolloffFactor = r;
-    }
-    /**
-       * Set the X position of the sound source.
-       * @method positionX
-       * @for Panner3D
-       * @param {Number} positionX the x position of the sound source.
-       */    positionX(p) {
-      this.node.positionX.rampTo(p, .01);
-    }
-    /**
-       * Set the Y position of the sound source.
-       * @method positionY
-       * @for Panner3D
-       * @param {Number} positionY the y position of the sound source.
-       */    positionY(p) {
-      this.node.positionY.rampTo(p, .01);
-    }
-    /**
-       * Set the Z position of the sound source.
-       * @method positionZ
-       * @for Panner3D
-       * @param {Number} positionZ the z position of the sound source.
-       */    positionZ(p) {
-      this.node.positionZ.rampTo(p, .01);
-    }
-  };
+     */  
   /**
      * Player is an audio file player with start, loop, and stop functions.
      * @example
@@ -15584,7 +14782,8 @@
      * // play as soon as the buffer is loaded
      * player.autostart = true;
      * @category Source
-     */  class Player extends Source {
+     */
+  class Player extends Source {
     constructor() {
       const options = optionsFromArguments(Player.getDefaults(), arguments, [ "url", "onload" ]);
       super(options), this.name = "Player", 
@@ -15852,639 +15051,6 @@
     }
   }
   __decorate([ timeRange(0) ], Player.prototype, "fadeIn", void 0), __decorate([ timeRange(0) ], Player.prototype, "fadeOut", void 0);
-  var SoundFile$1 = 
-  /**
-     * Load and play sound files.
-     * @class SoundFile
-     * @constructor
-     * @extends p5soundSource
-     * @example
-     * <div>
-     * <code>
-     * let sound, amp, delay, cnv;
-     * 
-     * function preload() {
-     *   //replace this sound with something local with rights to distribute
-     *   //need to fix local asset loading first though :) 
-     *   sound = loadSound('/assets/doorbell.mp3');
-     * }
-     * 
-     * function setup() {
-     *   cnv = createCanvas(100, 100);
-     *   textAlign(CENTER);
-     *   cnv.mousePressed(playSound);
-     *   amp = new p5.Amplitude();
-     *   delay = new p5.Delay();
-     *   sound.disconnect();
-     *   sound.connect(delay);
-     *   delay.connect(amp);
-     * }
-     * 
-     * function playSound() {
-     *   sound.play();
-     * }
-     * 
-     * function draw() {
-     *   let dtime = map(mouseX, 0, width, 0, 1);
-     *   delay.delayTime(dtime);
-     *   let f = map(mouseY, 0, height, 0, .75);
-     *   delay.feedback(f);
-     *   let level = map(amp.getLevel(), 0, 0.5, 0, 255);
-     *   background(level, 0, 0);
-     *   fill(255);
-     *   text('click to play', width/2, 20);
-     *  }
-     * </code>
-     * </div>
-     */
-  class extends p5soundSource {
-    constructor(buffer, successCallback) {
-      super(), this.node = new Player(buffer, successCallback).connect(this.output), this.playing = !1, 
-      this.speed = 1, this.paused = !1;
-    }
-    /**
-       * Start the soundfile.
-       * @method start
-       * @for SoundFile 
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/chime.mp3");
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that plays a soundfile");
-       * }
-       *
-       * function draw() {
-       *   background(220);
-       *   text("click to play the sound, demonstrating the start() method", 0, 20, width);
-       * }
-       *
-       * function mousePressed() {
-       *   sample.start();
-       * }
-       * </code>
-       * </div>
-       */    start() {
-      this.node.playbackRate = this.speed, this.playing = !0, this.paused || this.node.start();
-    }
-    /**
-       * Start the soundfile. Same as the start() method.
-       * @method play
-       * @for SoundFile
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/chime.mp3");
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that plays a soundfile");
-       * }
-       *
-       * function draw() {
-       *   background(220);
-       *   text("click to play the sound, demonstrating the start() method", 0, 20, width);
-       * }
-       *
-       * function mousePressed() {
-       *   sample.start();
-       * }
-       * </code>
-       * </div>
-       */    play() {
-      this.node.playbackRate = this.speed, this.playing = !0, this.paused || this.node.start();
-    }
-    /**
-       * Stop the soundfile.
-       * @method stop
-       * @for SoundFile
-       * @example
-       * async function setup() {
-       *  sample = await loadSound("assets/chime.mp3");
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that plays a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  if (!sample.playing) {
-       *    text("click to play the sound, demonstrating the start() method", 0, 20, width);
-       *  }
-       *  else {
-       *    text("click to stop the sound, demonstrating the stop() method", 0, 20, width);
-       *  }
-       * }
-       *
-       * function mousePressed() {
-       *  if (!sample.playing) {
-       *    sample.start();
-       *  }
-       *  else {
-       *    sample.stop();
-       *  }
-       * }
-       * </code>
-       * </div>
-       */    stop() {
-      this.node.stop(), this.playing = !1;
-    }
-    /**
-       * Pause the soundfile.
-       * @method pause
-       * @for SoundFile 
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/chime.mp3");
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that pauses and resumes a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  if (!sample.playing) {
-       *    text("click to play the sound, demonstrating the start() method", 0, 20, width);
-       *  }
-       *  else {
-       *    text("click to pause the sound, demonstrating the pause() method", 0, 20, width);
-       *  }
-       * }
-       *
-       * function mousePressed() {
-       *  if (!sample.playing) {
-       *    sample.start();
-       *  }
-       *  else {
-       *    sample.pause();
-       *  }
-       * }
-       * </code>
-       * </div>
-       */    pause() {
-      //no such pause method in Tone.js need to find workaround
-      this.node.playbackRate = 0, this.playing = !1, this.paused = !0;
-    }
-    /**
-       * Loop the soundfile.
-       * @method loop
-       * @for SoundFile
-       * @param {Boolean} loopState Set to True or False in order to set the loop state.
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/drums.mp3");
-       *
-       *  //set the sample to loop
-       *  sample.loop(true);
-       *  //call a function when the sound ends
-       *  sample.onended(stopSound);
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that plays and pauses a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  if (!sample.playing) {
-       *    text("click to play the sound and it will loop", 0, 20, width);
-       *  }
-       *  else {
-       *    text("click to stop the looping", 0, 20, width);
-       *  }
-       * }
-       *
-       * function mousePressed() {
-       *  if (!sample.playing) {
-       *    sample.start();
-       *  }
-       *  else {
-       *    //stop the sample by disabling looping
-       *    sample.loop(false);
-       *  }
-       * }
-       *
-       * function stopSound() {
-       *  //stop the sound when the loop ends
-       *  sample.stop();
-       * }
-       * </code>
-       * </div>
-       */    loop(value = !0) {
-      this.node.loop = value;
-    }
-    /**
-       * Set a loop region. The loop() method must be set to true for this to work.
-       * @method setLoop
-       * @for SoundFile
-       * @param {Number} [startTime] The start time of the loop point in seconds.
-       * @param {Number} [duration] The duration of the loop point in seconds.
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/drums.mp3");
-       *
-       *  //set the sample to loop, must be on for loopPoints to work
-       *  sample.loop(true);
-       *
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that loops short segments of a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  if (!sample.playing) {
-       *    text("click to play the sound and it will loop", 0, 20, width);
-       *  }
-       *  else {
-       *    text("click to stop the looping", 0, 20, width);
-       *  }
-       * }
-       *
-       * function mousePressed() {
-       *  sample.start();
-       *  //set the loop points to a random range in the soundfile, making sure not to choose looppoints that exceed the duration fo the soundfile.
-       *  sample.loopPoints(random(0, sample.duration() - 0.3), random(0, 0.3))
-       * }
-       * </code>
-       * </div>
-       */    loopPoints(startTime = 0, duration = this.node.buffer.duration) {
-      this.node.loopStart = startTime, this.node.loopEnd = startTime + duration;
-    }
-    /**
-       * Change the path for the soundfile.
-       * @method setPath
-       * @for SoundFile
-       * @param {String} path Path to the sound file.
-       * @param {Function} [successCallback] Function to call when the sound file is loaded.
-       * @example
-       * <div>
-       * <code>
-       * let soundSource, cnv, btn;
-       *
-       * function preload() {
-       *   soundSource = loadSound('/assets/Damscray_-_Dancing_Tiger_01.mp3');
-       * }
-       * 
-       * function setup() {
-       *   describe(
-       *     'a sketch that says click to play sound. there is a button that says load sound. when you click the button, the path of the sound file player changes and the new sound plays.');
-       *   cnv = createCanvas(100, 100);
-       *   cnv.mousePressed(playSound);
-       *   background(220);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   text('click to play sound or the button to load a new sound', 0, 20, 100);
-       *   btn = createButton('New Sound');
-       *   btn.mousePressed(setNewPath);
-       *   soundSource.loop();  
-       * }
-       * 
-       * function playSound() {
-       *   soundSource.play();
-       * }
-       * 
-       * function setNewPath() {
-       *   background(220);
-       *   text('a new sound was loaded', 0, 20, 100);
-       *   soundSource.setPath('/assets/Damscray_-_Dancing_Tiger_02.mp3', playSound); 
-       * }
-       * </code>
-       * </div>
-       */    setPath(path, successCallback) {
-      this.node.load(path).then((() => {
-        successCallback ? successCallback() : console.log("Audio loaded successfully!");
-      })).catch((error => {
-        console.error("Error loading audio:", error);
-      }));
-    }
-    /**
-       * Set the playback rate of the soundfile.
-       * @method rate
-       * @for SoundFile
-       * @param {Number} rate 1 is normal speed, 2 is double speed. Negative values plays the soundfile backwards.
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/drums.mp3");
-       *  sample.loop(true);
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(10);
-       *  describe("a sketch that changes the playback rate of a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  rate = map(mouseX, 0, width, 0.5, 2);
-       *  sample.rate(rate);
-       *  if (!sample.isPlaying()) {
-       *    text("click to play the sound, move your mouse to change the playback rate", 0, 20, width);
-       *  }
-       *  else {
-       *    text("Playback Rate: " + rate.toFixed(2), 0, 20, width);
-       *  }
-       * }
-       *
-       * function mousePressed() {
-       *  if(!sample.isPlaying()) {
-       *    sample.play();
-       *  }
-       *  else {
-       *    sample.stop();
-       *  }
-       * }
-       * </code>
-       * </div>
-       */    rate(value = 1) {
-      value < 0 && (value = 0), this.node.playbackRate = value, this.speed = value;
-    }
-    /**
-       * Returns the duration of a sound file in seconds.
-       * @method duration
-       * @for SoundFile 
-       * @return {Number} duration
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/drums.mp3");
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that reports the duration of a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  duration = sample.duration();
-       *  text("Duration: " + duration + " seconds", 0, 20, width);
-       * }
-       * </code>
-       * </div>
-       */    duration() {
-      return this.node.buffer.duration;
-    }
-    /**
-       * Return the sample rate of the sound file.
-       * @method sampleRate
-       * @for SoundFile
-       * @return {Number} sampleRate
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/drums.mp3");
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that reports the sample rate of a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  sampleRate = sample.sampleRate();
-       *  text("Sample Rate: " + sampleRate + " Hz", 0, 20, width);
-       * }
-       * </code>
-       * </div>
-       */    sampleRate() {
-      if (this.node.buffer) return this.node.buffer.sampleRate;
-    }
-    /**
-       * Move the playhead of a soundfile that is currently playing to a new position.
-       * @method jump
-       * @for SoundFile 
-       * @param {Number} timePoint Time to jump to in seconds.
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/drums.mp3");
-       *  duration = sample.duration();
-       *  sample.loop(true);
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(10);
-       *  describe("a sketch that jumps to a specific point in a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  text("Duration: " + duration + " s", 0, 20, width);
-       *  if (sample.isPlaying()) {
-       *    text("jump to: " + (mouseX / width * duration).toFixed(2) + " s on next click", 0, 40, width);
-       *  }
-       * }
-       *
-       * function mousePressed() {
-       *  if(!sample.isPlaying()) {
-       *    sample.play();
-       *  }
-       *  else {
-       *    sample.jump(mouseX / width * duration);
-       *  }
-       * }
-       * </code>
-       * </div>
-       */    jump(value) {
-      this.node.seek(value);
-    }
-    /**
-       * Return the playback state of the soundfile.
-       * @method isPlaying
-       * @for SoundFile 
-       * @return {Boolean} Playback state, true or false.
-       * @example
-       * async function setup() {
-       *  sample = await loadSound("assets/chime.mp3");
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(8);
-       *  describe("a sketch that plays a soundfile");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  //check if sample is playing or not
-       *  if (!sample.playing) {
-       *    text("click to play the sound, demonstrating the start() method", 0, 20, width);
-       *  }
-       *  else {
-       *    text("click to stop the sound, demonstrating the stop() method", 0, 20, width);
-       *  }
-       * }
-       *
-       * function mousePressed() {
-       *  //check if sample is playing or not
-       *  if (!sample.playing) {
-       *    sample.start();
-       *  }
-       *  else {
-       *    sample.stop();
-       *  }
-       * }
-       * </code>
-       * </div>
-       */    isPlaying() {
-      return this.playing;
-    }
-    /**
-       * Return the playback state of the soundfile.
-       * @method isLooping
-       * @for SoundFile 
-       * @return {Boolean} Looping State, true or false.
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *  sample = await loadSound("assets/drums.mp3");
-       *  //uncomment the line below to see the text update
-       *  //sample.loop(true);
-       *  looping = sample.isLooping();
-       *  createCanvas(100, 100);
-       *  textAlign(CENTER);
-       *  textWrap(WORD);
-       *  textSize(10);
-       *  describe("a sketch that checks whether a soundfile is looping");
-       * }
-       *
-       * function draw() {
-       *  background(220);
-       *  text("Looping: " + looping, 0, 20, width);
-       * }
-       * </code>
-       * </div>
-       */    isLooping() {
-      return this.node.loop;
-    }
-    /**
-       * Define a function to call when the soundfile is done playing.
-       * @method onended
-       * @for SoundFile
-       * @param {Function} callback Name of a function that will be called when the soundfile is done playing.
-       * @example
-       * <div>
-       * <code>
-       * let player;
-       *
-       * function preload() {
-       *   player = loadSound('/assets/lucky_dragons_-_power_melody.mp3');
-       * }
-       * 
-       * function setup() {
-       *   let cnv = createCanvas(100, 100);
-       *   background(220);
-       *   textAlign(CENTER);
-       *   textSize(10);
-       *   text('click to play', width/2, height/2);
-       *   cnv.mousePressed(playSound);
-       *   player.onended(coolFunction);
-       * }
-       * 
-       * function coolFunction() {
-       *   background(220);
-       *   text('sound is done', width/2, height/2);
-       * }
-       * 
-       * function playSound() {
-       *   background(0, 255, 255);
-       *   text('sound is playing', width/2, height/2);
-       *   if (!player.isPlaying()) {
-       *     player.play();
-       *   }
-       * }
-       * </code>
-       * </div>
-       */    onended(callback) {
-      this.node.onstop = callback;
-    }
-    /**
-       * Return the number of samples in a sound file.
-       * @method frames
-       * @for SoundFile
-       * @return {Number} The number of samples in the sound file.
-       * @example
-       * <div>
-       * <code>
-       * let player;
-       *
-       * function preload() {
-       *   player = loadSound('/assets/lucky_dragons_-_power_melody.mp3');
-       * }
-       * 
-       * function setup() {
-       *   describe('A sketch that calculates and displays the length of a sound file using number of samples and sample rate.');
-       *   createCanvas(100, 100);
-       *   background(220);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   frames = player.frames();
-       *   sampleRate = player.sampleRate();
-       *   sampleLength = round((frames / sampleRate), 2);
-       *   info = `sample is ${sampleLength} seconds long`;
-       *   text(info, 0, 20, 100);
-       * }
-       * </code>
-       * </div>
-       */    frames() {
-      if (this.node.buffer) return this.node.buffer.length;
-    }
-    /**
-       * Gets the number of channels in the sound file.
-       * @method channels
-       * @for SoundFile
-       * @return Returns the number of channels in the sound file.
-       * @example
-       * <div>
-       * <code>
-       * async function setup() {
-       *   sample = await loadSound("assets/chime.mp3");
-       *   createCanvas(100, 100);
-       *   textAlign(CENTER);
-       *   textWrap(WORD);
-       *   textSize(10);
-       *   describe("a sketch that reports how many channels an audio file has");
-       * }
-       * 
-       * function draw() {
-       *   background(220);
-       *   numberOfChannels = sample.channels();
-       *   text("sample has " + numberOfChannels + " channels", 10, 10, width);
-       * }
-       * </code>
-       * </div>
-       */    channels() {
-      if (this.node.buffer) return this.node.buffer.numberOfChannels;
-    }
-  };
   /**
      * UserMedia uses MediaDevices.getUserMedia to open up and external microphone or audio input.
      * Check [MediaDevices API Support](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
@@ -16503,7 +15069,8 @@
      * 	console.log("mic not open");
      * });
      * @category Source
-     */  class UserMedia extends ToneAudioNode {
+     */
+  class UserMedia extends ToneAudioNode {
     constructor() {
       const options = optionsFromArguments(UserMedia.getDefaults(), arguments, [ "volume" ]);
       super(options), this.name = "UserMedia", this._volume = this.output = new Volume({
@@ -16683,105 +15250,7 @@
      * }
      * </code>
      * </div>
-     */  var AudioIn$1 = class extends p5soundSource {
-    constructor() {
-      super(), this.node = (new UserMedia).connect(this.output);
-    }
-    /**
-         * Start the audio input.
-         * @method start
-         * @for AudioIn
-         * @example
-         * <div>
-         * <code>
-         * let mic, amp;
-         * let micStarted = false;
-         *
-         * function setup() {
-         *   let cnv = createCanvas(100, 100);
-         *   cnv.mousePressed(toggleMic);
-         *   mic = new p5.AudioIn();
-         *   amp = new p5.Amplitude();
-         *   mic.connect(amp);
-         *   textAlign(CENTER);
-         *   textSize(10);
-         *   describe('Click to toggle microphone on and off. Background turns red with louder sound.');
-         * }
-         *
-         * function toggleMic() {
-         *   if (!micStarted) {
-         *     mic.start();
-         *     micStarted = true;
-         *   } else {
-         *     mic.stop();
-         *     micStarted = false;
-         *   }
-         * }
-         *
-         * function draw() {
-         *   let level = amp.getLevel();
-         *   let r = map(level, 0, 0.2, 0, 255);
-         *   background(r, 0, 0);
-         *   fill(255);
-         *   text(micStarted ? 'click to stop' : 'click to start', width/2, height/2);
-         * }
-         * </code>
-         * </div>
-         */    start() {
-      userStartAudio(), this.node.open().then((() => {
-        // promise resolves when input is available
-        console.log("mic open");
-        // print the incoming mic levels in decibels
-            })).catch((e => {
-        // promise is rejected when the user doesn't have or allow mic access
-        console.log("mic not open");
-      }));
-    }
-    /**
-         * Stop the audio input.
-         * @method stop
-         * @for AudioIn
-         * @example
-         * <div>
-         * <code>
-         * let mic, amp;
-         * let micStarted = false;
-         *
-         * function setup() {
-         *   let cnv = createCanvas(100, 100);
-         *   cnv.mousePressed(toggleMic);
-         *   mic = new p5.AudioIn();
-         *   amp = new p5.Amplitude();
-         *   mic.connect(amp);
-         *   textAlign(CENTER);
-         *   textSize(10);
-         *   describe('Click to toggle microphone on and off. Background turns red with louder sound.');
-         * }
-         *
-         * function toggleMic() {
-         *   if (!micStarted) {
-         *     mic.start();
-         *     micStarted = true;
-         *   } else {
-         *     mic.stop();
-         *     micStarted = false;
-         *   }
-         * }
-         *
-         * function draw() {
-         *   let level = amp.getLevel();
-         *   let r = map(level, 0, 0.2, 0, 255);
-         *   background(r, 0, 0);
-         *   fill(255);
-         *   text(micStarted ? 'click to stop' : 'click to start', width/2, height/2);
-         * }
-         * </code>
-         * </div>
-         */    stop() {
-      this.node.close();
-    }
-  };
-  const createDeprecatedClass = className => class {
+     */  const createDeprecatedClass = className => class {
     constructor(anyArgs) {
       console.warn(`${className} is deprecated in the new p5.sound.js. Try using the equivalent Tone.js class.`);
     }
@@ -16801,47 +15270,9 @@
   const Pulse = createDeprecatedClass("Pulse");
   const Score = createDeprecatedClass("Score");
   const SoundLoop = createDeprecatedClass("SoundLoop");
-  p5.prototype.getAudioContext = getAudioContext, p5.prototype.setAudioContext = function(context) {
-    audioContext = context, setContext(context);
-  }
-  /**
-     *  starts audio processing in the window when called from a user interaction (such as mousePressed()). Only necessary when not starting p5.sound nodes with the start() method.
-     *  @function userStartAudio
-     *  @example
-     *  <div>
-     *  <code>
-     *  let started = false;
-     *  
-     *  function setup() {
-     *    createCanvas(400, 400)
-     *    sound = new p5.Oscillator();
-     *    noiseSrc = new p5.Noise('pink');
-     *    //"starts" sound sources though they will not be audible because they weren't started from a user interaction,
-     *    noiseSrc.start();
-     *    sound.start();
-     *  }
-     *  
-     *  function draw() {
-     *    background(220)
-     *    text("click to start and stop audio with ge", width/2, height/2)
-     *  }
-     *  
-     *  function mousePressed() {
-     *    if (!started) {
-     *      //resumes playback of all previously 'started' nodes
-     *      userStartAudio();
-     *      started = true;
-     *    }
-     *    else {
-     *      //pauses audio processing, sort of like a global mute 
-     *      userStopAudio();
-     *      started = false;
-     *    }
-     *  }
-     *  </code>
-     *  </div>
-     */ , p5.prototype.userStartAudio = function() {
-    globalContext.resume();
+  p5.prototype.getAudioContext = getAudioContext, p5.prototype.setAudioContext = setAudioContext, 
+  p5.prototype.userStartAudio = function() {
+    return globalContext.resume();
   }
   /**
      *  stops audio processing in the browser window.
@@ -16880,9 +15311,9 @@
      *  </code>
      *  </div>
      */ , p5.prototype.userStopAudio = function() {
-    (audioContext || getContext()).suspend();
+    return ensureContext().suspend();
   }, p5.p5soundMixEffect = p5soundMixEffect, p5.p5soundNode = p5soundNode, p5.p5soundSource = p5soundSource, 
-  p5.Oscillator = Oscillator$1, p5.SawOsc = class extends Oscillator {
+  p5.Oscillator = Oscillator, p5.SawOsc = class extends Oscillator {
     constructor(frequency) {
       super(frequency), this.node.type = "sawtooth";
     }
@@ -16987,8 +15418,550 @@
     constructor(frequency) {
       super(frequency), this.node.type = "square";
     }
-  }, p5.Envelope = Envelope$1, p5.Delay = Delay$1, p5.Reverb = Reverb$1, p5.Biquad = Biquad$1, 
-  p5.LowPass = class extends Biquad {
+  }, p5.Envelope = class extends p5soundNode {
+    constructor(a = .1, d = .12, s = .1, r = .2) {
+      super(), this.attack = a, this.attackLevel = 1, this.decay = d, this.sustain = s, 
+      this.release = r, this.node = new AmplitudeEnvelope({
+        attack: this.attack,
+        decay: this.decay,
+        sustain: this.sustain,
+        release: this.release
+      }), this.input.connect(resolveInput(this.node)), this.node.connect(this.output);
+    }
+    /**
+       * Trigger the envelope and release it after the sustain time.
+       * @method play
+       * @for Envelope
+       * @example
+       * <div>
+       * <code>
+       * let fft, noise, envelope;
+       * 
+       * function setup() {
+       *   createCanvas(100,100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   fill(255, 0, 255);
+       * 
+       *   envelope = new p5.Envelope();
+       *   noise = new p5.Noise();
+       *   noise.disconnect();
+       *   noise.connect(envelope);
+       * 
+       *   fft = new p5.FFT(128);
+       *   envelope.connect(fft);
+       * }
+       * 
+       * function draw() {
+       *   background(220);
+       * 
+       *   // draw the audio spectrum
+       *   let spectrum = fft.analyze();
+       *   noStroke();
+       *   fill(0, 0, 0);
+       *   for (let i = 0; i < spectrum.length; i++) {
+       *     let x = map(i, 0, spectrum.length, 0, width);     
+       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
+       *     rect(x, height, width / spectrum.length, h )
+       *   }
+       *   text('click to play an enveloped noise burst', 10, 20, width - 20);
+       * }
+       * 
+       * function mousePressed() {
+       *   noise.start();
+       *   envelope.play();
+       * }
+       * </code>
+       * </div>
+       */    play() {
+      this.node.triggerAttackRelease(this.sustain);
+    }
+    /**
+       * Trigger the Attack, and Decay portion of the Envelope. Similar to holding
+       * down a key on a piano, but it will hold the sustain level until you let go.
+       * @method triggerAttack
+       * @for Envelope
+       * @example
+       * <div>
+       * <code>
+       * let osc, env;
+       * 
+       * function setup() {
+       *   let cnv = createCanvas(100, 100);
+       *   background(220);
+       *   cnv.mousePressed(playSound);
+       *   cnv.mouseReleased(stopSound);
+       *   textAlign(CENTER);
+       *   textSize(10);
+       *   text('tap to triggerAttack', width/2, height/2);
+       * 
+       *   osc = new p5.Oscillator();
+       *   osc.disconnect();
+       *   env = new p5.Envelope();
+       *   osc.connect(env);
+       * }
+       * 
+       * function playSound() {
+       *   background(0, 255, 255);
+       *   text('release to release', width/2, height/2);
+       *   osc.start();
+       *   env.attackTime(random(0.00, 0.25));
+       *   env.triggerAttack(0.5);
+       * }
+       * 
+       * function stopSound() {
+       *   background(220);
+       *   text('tap to triggerAttack', width/2, height/2);
+       *   env.releaseTime(random(0.1, 0.3));
+       *   env.triggerRelease();
+       * }
+       * </code>
+       * </div>
+       */    triggerAttack() {
+      this.node.triggerAttack();
+    }
+    /**
+       * Triggers the "release" of an envelope. Akin to letting go of a key on 
+       * the piano after striking its. 
+       * @method triggerRelease
+       * @for Envelope
+       * @example
+       * <div>
+       * <code>
+       * let osc, env;
+       * 
+       * function setup() {
+       *   let cnv = createCanvas(100, 100);
+       *   background(220);
+       *   cnv.mousePressed(playSound);
+       *   cnv.mouseReleased(stopSound);
+       *   textAlign(CENTER);
+       *   textSize(10);
+       *   text('tap to triggerAttack', width/2, height/2);
+       * 
+       *   osc = new p5.Oscillator();
+       *   osc.disconnect();
+       *   env = new p5.Envelope();
+       *   osc.connect(env);
+       * }
+       * 
+       * function playSound() {
+       *   background(0, 255, 255);
+       *   text('release to release', width/2, height/2);
+       *   osc.start();
+       *   env.attackTime(random(0.00, 0.25));
+       *   env.triggerAttack(0.5);
+       * }
+       * 
+       * function stopSound() {
+       *   background(220);
+       *   text('tap to triggerAttack', width/2, height/2);
+       *   env.releaseTime(random(0.1, 0.3));
+       *   env.triggerRelease();
+       * }
+       * </code>
+       * </div>
+       */    triggerRelease() {
+      this.node.triggerRelease();
+    }
+    /**
+       * Sets the attack, decay, sustain, and release times of the envelope.
+       * @method setADSR
+       * @for Envelope
+       * @param {Number} attack how quickly the envelope reaches the maximum level
+       * @param {Number} decay how quickly the envelope reaches the sustain level
+       * @param {Number} sustain how long the envelope stays at the decay level
+       * @param {Number} release how quickly the envelope fades out after the sustain level
+       * @example
+       * <div>
+       * <code>
+       * let fft, noise, envelope;
+       *
+       * function setup() {
+       *   createCanvas(100,100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   fill(255, 0, 255);
+       * 
+       *   envelope = new p5.Envelope();
+       *   noise = new p5.Noise();
+       *   noise.disconnect();
+       *   noise.connect(envelope);
+       * 
+       *   fft = new p5.FFT(128);
+       *   envelope.connect(fft);
+       *   //adjust the envelop parameters to create unique sounds
+       *   envelope.setADSR(0.1, 2.1, 1, 3);
+       * }
+       * 
+       * function draw() {
+       *   background(220);
+       * 
+       *   // draw the audio spectrum
+       *   let spectrum = fft.analyze();
+       *   noStroke();
+       *   fill(0, 0, 0);
+       *   for (let i = 0; i < spectrum.length; i++) {
+       *     let x = map(i, 0, spectrum.length, 0, width);     
+       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
+       *     rect(x, height, width / spectrum.length, h )
+       *   }
+       *   text('click to play an enveloped noise burst', 10, 20, width - 20);
+       * }
+       * 
+       * function mousePressed() {
+       *   noise.start();
+       *   envelope.play();
+       * }
+       * </code>
+       * </div>
+       */    setADSR(a, d, s, r) {
+      this.node.attack = a, this.node.decay = d, this.node.sustain = s, this.node.release = r;
+    }
+    /**
+       * Sets the release time of the envelope.
+       * @method releaseTime
+       * @for Envelope
+       * @param {Number} releaseTime the release time of the envelope in seconds 
+       * @example
+       * <div>
+       * <code>
+       * let fft, noise, envelope;
+       *
+       * function setup() {
+       *   createCanvas(100,100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   fill(255, 0, 255);
+       * 
+       *   envelope = new p5.Envelope();
+       *   noise = new p5.Noise();
+       *   noise.disconnect();
+       *   noise.connect(envelope);
+       * 
+       *   fft = new p5.FFT(128);
+       *   envelope.connect(fft);
+       * }
+       * 
+       * function draw() {
+       *   background(220);
+       * 
+       *   // draw the audio spectrum
+       *   let spectrum = fft.analyze();
+       * 
+       *   //move the mouse to change the envelope's release time
+       *   let releaseTime = round(map(mouseX, 0, width, 0.1, 5));
+       *   envelope.releaseTime(releaseTime);
+       * 
+       *   noStroke();
+       *   fill(0, 0, 0);
+       *   for (let i = 0; i < spectrum.length; i++) {
+       *     let x = map(i, 0, spectrum.length, 0, width);     
+       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
+       *     rect(x, height, width / spectrum.length, h )
+       *   }
+       *   text('click to play noise and move mouse to change release time', 10, 10, width - 20);
+       *   text('Release Time: ' + releaseTime, 0, 65, width);
+       * }
+       * 
+       * function mousePressed() {
+       *   noise.start();
+       *   envelope.play();
+       * }
+       */    releaseTime(value) {
+      this.node.release = value;
+    }
+    /**
+       * Sets the attack time of the envelope.
+       * @method attackTime
+       * @for Envelope
+       * @param {Number} attackTime the attack time of the envelope in seconds 
+       * @example
+       * <div>
+       * <code>
+       * let fft, noise, envelope;
+       *
+       * function setup() {
+       *   createCanvas(100,100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   fill(255, 0, 255);
+       * 
+       *   envelope = new p5.Envelope();
+       *   noise = new p5.Noise();
+       *   noise.disconnect();
+       *   noise.connect(envelope);
+       * 
+       *   fft = new p5.FFT(128);
+       *   envelope.connect(fft);
+       * }
+       * 
+       * function draw() {
+       *   background(220);
+       * 
+       *   // draw the audio spectrum
+       *   let spectrum = fft.analyze();
+       * 
+       *   //move the mouse to change the envelope's attack time
+       *   let attackTime = round(map(mouseX, 0, width, 0.01, 0.4), 2);
+       *   envelope.attackTime(attackTime);
+       * 
+       *   noStroke();
+       *   fill(0, 0, 0);
+       *   for (let i = 0; i < spectrum.length; i++) {
+       *     let x = map(i, 0, spectrum.length, 0, width);     
+       *     let h = -height + map(spectrum[i], 0, 0.02, height, 0);
+       *     rect(x, height, width / spectrum.length, h )
+       *   }
+       *   text('click to play noise and move mouse to change attack time', 10, 10, width - 20);
+       *   text('Attack Time: ' + attackTime, 0, 65, width);
+       * }
+       * 
+       * function mousePressed() {
+       *   noise.start();
+       *   envelope.play();
+       * }
+       * </div>
+       * <code>
+       */    attackTime(value) {
+      this.node.attack = value;
+    }
+  }, p5.Delay = class extends p5soundMixEffect {
+    constructor(d = .25, f = .2) {
+      super(), this.d = d, this.f = f, this.node = new FeedbackDelay(this.d, this.f), 
+      this.input.connect(resolveInput(this.node)), this.node.connect(this.output);
+    }
+    /**
+       * Set the delay time in seconds.
+       * @method delayTime
+       * @for Delay
+       * @param {Number} delayTime The delay time in seconds. 
+       * @param {Number} [rampTime] The time in seconds it takes to ramp to the new delay time. 
+       *                            By default it is 0.1 seconds. Setting it to 0 will change 
+       *                            the delay time immediately and demonstrate legacy behavior.
+       * @example
+       * <div>
+       * <code>
+       * let osc, delay, env;
+       *
+       * function setup() {
+       *   let cnv = createCanvas(100, 100);
+       *   background(220);
+       *   textAlign(CENTER);
+       *   textSize(9);
+       *   text('click and drag mouse', width/2, height/2);
+       * 
+       *   osc = new p5.Oscillator('sawtooth');
+       *   osc.amp(0.74);
+       *   env = new p5.Envelope(0.01);
+       *   delay = new p5.Delay(0.12, 0.7);
+       *   
+       *   osc.disconnect();
+       *   osc.connect(env);
+       *   env.disconnect();
+       *   env.connect(delay);
+       * 
+       *   cnv.mousePressed(oscStart);
+       *   cnv.mouseReleased(oscStop);
+       *   cnv.mouseOut(oscStop);
+       *   describe('Tap to play a square wave with delay effect.');
+       * }
+       * 
+       * function oscStart() {
+       *   background(0, 255, 255);
+       *   text('release to hear delay', width/2, height/2);
+       *   osc.start();
+       *   env.triggerAttack();
+       * }
+       * 
+       * function oscStop() {
+       *   background(220);
+       *   text('click and drag mouse', width/2, height/2);
+       *   env.triggerRelease();
+       * } 
+       *   
+       * function draw() {
+       *   
+       *   let dtime = map(mouseX, 0, width, 0.1, 0.5);
+       *   delay.delayTime(dtime);
+       * }
+       */    delayTime(value, rampTime = .1) {
+      //legacy behavior
+      0 != rampTime ? 
+      //new tape emulation behavior
+      this.node.delayTime.rampTo(clamp(value, 0, 1), rampTime) : this.node.delayTime.value = clamp(value, 0, 1);
+    }
+    /**
+       * The amount of feedback in the delay line. Adjusting the feedback amount creates more or less repetitions in the echo effect.
+       * @method feedback
+       * @for Delay
+       * @param {number} feedbackAmount A number between 0 and 0.99.
+       * @example
+       * <div>
+       * <code>
+       * let osc, delay, feedback = 0.5;
+       *
+       * async function setup() {
+       *   sound = await loadSound('assets/chime.mp3')
+       *   sound.loop(true);
+       *   
+       *   let cnv = createCanvas(100, 100);
+       *   background(220);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(9);
+       *   text('click to start audio', width/2, height/2);
+       * 
+       *   delay = new p5.Delay(0.250, feedback);
+       *   
+       *   sound.disconnect();
+       *   sound.connect(delay);
+       *   
+       *   describe('a sketch that demonstrates the feedback parameter.');
+       * }
+       *  
+       * function mousePressed() {
+       *   if (!sound.isPlaying()) {
+       *     sound.play();
+       *   }
+       *   else {
+       *     sound.stop();
+       *   }
+       * }
+       * 
+       * function draw() {
+       *   if(!sound.isPlaying()) {
+       *     background(220);
+       *     text('click to start audio', 0, height/2 - 20, width);
+       *   }
+       *   else {
+       *     background(0, 255, 255);
+       *     text('move mouse to change feedback', 0, height/2 - 20, width);
+       *   }
+       *   feedback = map(mouseX, 0, width, 0.1, 0.99);
+       *   delay.feedback(feedback);
+       *   text('feedback: ' + feedback.toFixed(2), width/2, height/2 + 20);
+       * }
+       * </code>
+       * </div>
+       */    feedback(value) {
+      this.node.feedback.rampTo(clamp(value, 0, .99), .1);
+    }
+    /**
+       * Process an input signal with a delay effect.
+       * @method process
+       * @for Delay
+       * @param {Object} unit A p5.sound source such as an Oscillator, Soundfile, or AudioIn object.
+       * @param {Number} [delayTime] The amount of delay in seconds. A number between 0 and 1. Keeps the current delay time if omitted.
+       * @param {Number} [feedback] The amount of feedback. A number between 0 and 1. Keeps the current feedback amount if omitted.
+       * @example
+       * <div>
+       * <code>
+       * let delay, osc;
+       * 
+       * function setup() {
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  text('tap to play', width/2, height/2);
+       *    
+       *  osc = new p5.Oscillator('sine');
+       *  osc.disconnect();
+       *  delay = new p5.Delay();
+       *  //use the delay effect to process the oscillator with a delay time of 0.240 seconds and a feedback amount of 0.7
+       *  delay.process(osc, 0.240, 0.7);
+       * }
+       *     
+       * function mousePressed() {
+       *  osc.start();
+       * }
+       *    
+       * function mouseReleased() {
+       *  osc.stop();
+       * }
+       * 
+       * function draw() {
+       *  background(220)
+       *  let dtime = map(mouseX, 0, width, 0.1, 0.5);
+       *  delay.delayTime(dtime);
+       *  let feedback = map(mouseY, 0, height, 0.1, 0.99);
+       *  delay.feedback(feedback);
+       *  if(!osc.started) {
+       *   text('tap to play', width/2, height/2);
+       *  }
+       *  else {
+       *   text('delay time: ' + dtime.toFixed(2), width/2, height/2);
+       *   text('feedback: ' + feedback.toFixed(2), width/2, height/2 + 20);
+       *  } 
+       * }
+       * </div>
+       * </code>
+       */    process(input, delayTime = this.node.delayTime.value, feedback = this.node.feedback.value) {
+      //both values are set immediately rather than ramped: process() is usually
+      //called from setup(), where the audio context is still suspended and a
+      //scheduled ramp would not advance until the first user gesture.
+      "number" == typeof delayTime && (this.node.delayTime.value = clamp(delayTime, 0, 1)), 
+      "number" == typeof feedback && (this.node.feedback.value = clamp(feedback, 0, .99)), 
+      this.setInput(input);
+    }
+  }, p5.Reverb = class extends p5soundMixEffect {
+    constructor(decayTime) {
+      super(), this.decayTime = decayTime || 10, this.node = new Reverb$1(this.decayTime), 
+      this.input.connect(resolveInput(this.node)), this.node.connect(this.output);
+    }
+    /**
+       * Set the decay time of the reverb. A longer decay time makes the input sound more cavernous.
+       * @method set
+       * @for Reverb
+       * @param {Number} time Decay time of the reverb in seconds.
+       * @example
+       * <div>
+       * <code>
+       * let sample, reverb
+       * let randomTime = 0;
+       * 
+       * async function setup() {
+       *   sample = await loadSound("../../sounds/drums.mp3");
+       *   sample.loop(true);
+       *   let cnv = createCanvas(100, 100);
+       *   describe("a sketch that plays processes an audio file with a reverb effect.");
+       *   cnv.mousePressed(playSound);
+       *   
+       *   reverb = new p5.Reverb(3);
+       *   sample.disconnect();
+       *   sample.connect(reverb);
+       *   
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       * }
+       * 
+       * function playSound() {
+       *   if (!sample.isPlaying()) {
+       *     sample.play();
+       *     randomTime = random(0.1, 3);
+       *     reverb.set(randomTime);
+       *   }
+       *   else {
+       *     randomTime = random(0.1, 8);
+       *     reverb.set(randomTime);
+       *   }
+       * }
+       * 
+       * function draw() {
+       *   background(220);
+       *   text("click to play sound and change the decay time", 0, 20, width);
+       *   text("Decay Time: " + randomTime.toFixed(2), width / 2, 80);
+       * }
+       * </code>
+       * </div>
+       */    set(t) {
+      this.node.decay = t;
+    }
+  }, p5.Biquad = Biquad, p5.LowPass = class extends Biquad {
     constructor(frequency) {
       super(frequency), this.node.type = "lowpass";
     }
@@ -17126,9 +16099,1216 @@
     constructor(frequency) {
       super(frequency), this.node.type = "bandpass";
     }
-  }, p5.PitchShifter = PitchShifter$1, p5.Gain = Gain$1, p5.Amplitude = Amplitude$1, 
-  p5.FFT = FFT$1, p5.Noise = Noise$1, p5.Panner = Panner$1, p5.Panner3D = Panner3D$1, 
-  p5.SoundFile = SoundFile$1, p5.prototype.loadSound = 
+  }, p5.PitchShifter = class extends p5soundNode {
+    constructor(shiftValue = 1) {
+      super(), this.node = new PitchShift(shiftValue), this.input.connect(resolveInput(this.node)), 
+      this.node.connect(this.output);
+    }
+    /**
+         * Shift the pitch of the source audio.
+         * @method shift
+         * @for PitchShifter
+         * @param {Number} pitchValue amount of semitones to shift the pitch
+         * @example
+         * <div>
+         * <code>
+         * let pitchShifter;
+         *
+         * async function setup() {
+         *   describe('a sketch that pitches the microphone input up an octave');
+         *   createCanvas(100, 100);
+         *   background(220);
+         *   textAlign(CENTER);
+         *   textSize(9);
+         *   textWrap(WORD)
+         *   text('click to play sound', width/2, height/2);
+         *   mic = new p5.AudioIn();
+         *   pitchShifter = new p5.PitchShifter(12);
+         *   mic.disconnect();
+         *   mic.connect(pitchShifter);
+         * }
+         * 
+         * function mousePressed () {
+         *   mic.start();
+         *   //shift the input audio up a random number of semitones
+         *   pitchShifter.shift(round(random(1, 12)));
+         * }
+         * </code>
+         * </div>
+         */    shift(value) {
+      void 0 !== value && (this.node.pitch = value);
+    }
+  }
+  /**
+     *  @module p5.sound
+     *  @submodule p5.sound
+     *  @for p5.sound
+     */
+  /**
+     * Generate a gain node to use for mixing and adjusting volume levels.
+     * @class Gain
+     * @constructor
+     * @extends p5soundNode
+     * @example
+     * <div>
+     * <code>
+     * let cnv, soundFile, osc, gain;
+     *
+     * async function setup() {
+     *   cnv = createCanvas(100, 100);
+     *   cnv.mousePressed(playSound);
+     *   background(220);
+     *   soundFile = await loadSound('assets/Damscray_DancingTiger.mp3');
+     *   gain = new p5.Gain(0.74);
+     *   osc = new p5.Oscillator();
+     *   osc.amp(0.74);
+     *   osc.disconnect();
+     *   soundFile.loop();
+     *   soundFile.disconnect();
+     * 
+     *   //connect both sound sources to gain node
+     *   soundFile.connect(gain);
+     *   osc.connect(gain);
+     * }
+     * 
+     * function playSound() {
+     *   soundFile.play();
+     *   osc.play();
+     * }
+     * 
+     * function draw() {
+     *   let level = map(mouseX, 0, width, 0, 1);
+     *   gain.amp(level);
+     * }
+     * </code>
+     * </div>
+     */ , p5.Gain = class extends p5soundNode {
+    constructor(value = 1) {
+      super(), this.node = new Volume(value), this.input.connect(resolveInput(this.node)), 
+      this.node.connect(this.output);
+    }
+  }, p5.Amplitude = class extends p5soundNode {
+    constructor(smoothing = 0) {
+      super(), this.node = new Meter({
+        normalRange: !0,
+        smoothing: smoothing
+      }), this.input.connect(resolveInput(this.node));
+    }
+    /**
+       * Connect an audio source to the amplitude object.
+       * @method setInput
+       * @for Amplitude
+       * @param {Object} input - An object that has audio output.
+       * @example
+       * <div>
+       * <code>
+       * let amplitude = 0;
+       * 
+       * async function setup() {
+       *   sample = await loadSound("assets/drum.mp3");
+       *   sample.loop(true);
+       * 
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(8);
+       *   describe("a sketch that demonstrates setting the input for amplitude analysis");
+       * 
+       *   analyze = new p5.Amplitude();
+       *   //sample.connect(analyze);
+       *   analyze.setInput(sample);
+       * }
+       * 
+       * function draw() {
+       *   background(amplitude * 512, 0, 0);
+       *   
+       *   amplitude = analyze.getLevel();
+       *   
+       *   fill(255);
+       *   if (!sample.isPlaying()) {
+       *     text("click to play the sound, move your mouse to adjust smoothing", 0, 20, width);
+       *   }
+       *   else {
+       *     text("Amplitude: " + amplitude.toFixed(2), 0, 20, width);
+       *   }
+       * }
+       * 
+       * function mousePressed() {
+       *   if(!sample.isPlaying()) {
+       *     sample.play();
+       *   }
+       *   else {
+       *     sample.stop();
+       *   }
+       * }
+       * </code>
+       * </div>
+       */    setInput(input) {
+      super.setInput(input);
+    }
+    /**
+       * Get the current amplitude value of a sound.
+       * @method getLevel
+       * @for Amplitude
+       * @return {Number} Amplitude level (volume) of a sound.
+       * @example
+       * <div>
+       * <code>
+       * let amplitude = 0;
+       * 
+       * async function setup() {
+       *   sample = await loadSound("assets/drum.mp3");
+       *   sample.loop(true);
+       * 
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(8);
+       *   describe("a sketch that visualizes the loudness of a soundfile");
+       * 
+       *   analyze = new p5.Amplitude();
+       *   sample.connect(analyze);
+       * }
+       * 
+       * function draw() {
+       *   background(amplitude * 512, 0, 0);
+       *   amplitude = analyze.getLevel();
+       *   fill(255);
+       *   if (!sample.isPlaying()) {
+       *     text("click to play the sound", 0, 20, width);
+       *   }
+       *   else {
+       *     text("Amplitude: " + amplitude.toFixed(2), 0, 20, width);
+       *   }
+       * }
+       * 
+       * function mousePressed() {
+       *   if(!sample.isPlaying()) {
+       *     sample.play();
+       *   }
+       *   else {
+       *     sample.stop();
+       *   }
+       * }
+       * </code>
+       * </div>
+       */    getLevel() {
+      return this.node.getValue();
+    }
+    /**
+       * Averages values in the analysis to get less jumpy output.
+       * 
+       * A value closer to 1 will be more smooth but will also introduce a slight delay.
+       * @method smooth
+       * @for Amplitude
+       * @param {Number} Smooth amplitude analysis by averaging with the last analysis frame. Off by default.
+       * @example
+       * <div>
+       * <code>
+       * let amplitude = 0;
+       * 
+       * async function setup() {
+       *   sample = await loadSound("assets/drum.mp3");
+       *   sample.loop(true);
+       * 
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(8);
+       *   describe("a sketch that visualizes the loudness of a soundfile with smoothing control");
+       * 
+       *   analyze = new p5.Amplitude();
+       *   sample.connect(analyze);
+       * }
+       * 
+       * function draw() {
+       *   background(amplitude * 512, 0, 0);
+       *   
+       *   amplitude = analyze.getLevel();
+       *   
+       *   fill(255);
+       *   if (!sample.isPlaying()) {
+       *     text("click to play the sound, move your mouse to adjust smoothing", 0, 20, width);
+       *   }
+       *   else {
+       *     text("Amplitude: " + amplitude.toFixed(2), 0, 20, width);
+       *   }
+       *   smoothing = map(mouseX, 0, width, 0, 1);
+       *   analyze.smooth(smoothing);
+       *   text("Smoothing: " + smoothing.toFixed(2), 0, 60, width);
+       * }
+       * 
+       * function mousePressed() {
+       *   if(!sample.isPlaying()) {
+       *     sample.play();
+       *   }
+       *   else {
+       *     sample.stop();
+       *   }
+       * }
+       * </code>
+       * </div>
+       */    smooth(s) {
+      this.node.smoothing = s;
+    }
+  }, p5.FFT = class extends p5soundNode {
+    constructor(fftSize = 32) {
+      super(), this.fftSize = fftSize, this.analyzer = new FFT$1({
+        size: this.fftSize,
+        normalRange: !0
+      }), this.samples = new Waveform, 
+      //creates a single gain node to connect to for the analyzer and waveform
+      this.node = new Gain$1(1), this.node.connect(this.analyzer), this.node.connect(this.samples), 
+      this.input.connect(resolveInput(this.node));
+    }
+    /**
+         * Returns the frequency spectrum of the input signal.
+         * @method analyze
+         * @for FFT
+         * @returns {Array} Array of amplitude values from 0 to 1.
+         * @example
+         * <div>
+         * <code>
+         * let soundfile, fft; 
+         * 
+         * async function setup() {
+         *  createCanvas(100, 100);
+         *  soundfile = await loadSound('assets/chime.mp3');
+         *  textAlign(CENTER);
+         *  textSize(10);
+         * 
+         *  fft = new p5.FFT();
+         *  soundfile.connect(fft);
+         *  soundfile.loop();
+         * }
+         * 
+         * function mousePressed() {
+         *  if(!soundfile.isPlaying()) {
+         *    soundfile.play();
+         *  }
+         *  else {
+         *    soundfile.stop();
+         *  }
+         * }
+         * 
+         * function draw() {
+         *  background(220);
+         *  
+         *  text('tap to play', width/2, height/2 - 20);
+         *  let spectrum = fft.analyze();
+         *  
+         *  noStroke();
+         *  fill(0);
+         * 
+         *  for (let i = 0; i < spectrum.length; i++) {
+         *    let x = map(i, 0, spectrum.length, 0, width);     
+         *    let h = -height + map(spectrum[i], 0, 0.1, height, 0);
+         *    rect(x, height, width / spectrum.length, h * 4)
+         *  }
+         * }
+         * </code>
+         * </div>
+         */    analyze() {
+      return this.analyzer.getValue();
+    }
+    /**
+         * Returns an array of sample values from the input audio.
+         * @method waveform
+         * @for FFT
+         * @return {Array} Array of sample values from -1 to 1.
+         * @example
+         * <div>
+         * <code>
+         * let soundfile, fft; 
+         * async function setup() {
+         *  createCanvas(100, 100);
+         *  soundfile = await loadSound('assets/chime.mp3');
+         *  textAlign(CENTER);
+         *  textSize(10);
+         * 
+         *  fft = new p5.FFT();
+         *  soundfile.connect(fft);
+         *  soundfile.loop();
+         * }
+         * 
+         * function mousePressed() {
+         *  if(!soundfile.isPlaying()) {
+         *    soundfile.play();
+         *  }
+         *  else {
+         *    soundfile.stop();
+         *  }
+         * }
+         * 
+         * function draw() {
+         *  background(220);
+         *   
+         *  text('tap to play', width/2, height/2 - 20);
+         *  let waveform = fft.waveform();
+         *  noFill();
+         *  beginShape();
+         *  stroke(20);
+         *  for (let i = 0; i < waveform.length; i++){
+         *    let x = map(i, 0, waveform.length, 0, width);
+         *    let y = map( waveform[i], -1, 1, 0, height);
+         *    vertex(x,y);
+         *  }
+         *  endShape();
+         * }
+         * </code>
+         * </div>
+         */    waveform() {
+      return this.samples.getValue();
+    }
+  }
+  /**
+     *  @module p5.sound
+     *  @submodule p5.sound
+     *  @for p5.sound
+     */
+  /**
+     * Generate a static noise source.
+     * 
+     * Noise is a useful tool in sound synthesis. It can emulate ocean or wind sounds. It can also be used to create percussive or other musical sounds when connected to other sound effects like filters and envelopes. There are several types of noise which differ in perceived "brightness."
+     * @class Noise
+     * @constructor
+     * @extends p5soundSource
+     * @param {String} [type] the type of noise (white, pink, brown)
+     * @example
+     * <div>
+     * <code>
+     * let noise, filt, cnv;
+     *
+     * function setup() {
+     *   cnv = createCanvas(100, 100);
+     *   textAlign(CENTER);
+     *   textWrap(WORD)
+     *   cnv.mousePressed(startNoise);
+     *   noise = new p5.Noise('white');
+     *   filt = new p5.Biquad(900, 'lowpass');
+     *   noise.disconnect();
+     *   noise.connect(filt);
+     * }
+     *  
+     * function startNoise() {
+     *   noise.start();
+     * }
+     *
+     * function draw() {
+     *   background('cyan');
+     *   text('click to hear the ocean', 0, 20, 100);
+     * }
+     * </code>
+     * </div>
+     */ , p5.Noise = class extends p5soundSource {
+    constructor(type) {
+      super(), void 0 === type && (type = "white"), this.node = (new Noise$1).connect(this.output), 
+      this.node.type = type;
+    }
+    /**
+       * Changes the type of noise function.
+       * 
+       * White noise is brighter and has a wider spectrum while 'pink' and 'brown' noise sound warmer.
+       * @method type
+       * @for Noise
+       * @param {String} type the type of noise (white, pink, brown)
+       * @example 
+       * <div>
+       * <code>
+       * let noise, env, cnv;
+       * let types = ['white', 'pink', 'brown'];
+       * let noiseType = 'brown';
+       * 
+       * function setup() {
+       *   cnv = createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   cnv.mousePressed(start);
+       *   noise = new p5.Noise(noiseType);
+       *   env = new p5.Envelope(0.01, 0.1, 0.15, 0.5);
+       *   noise.disconnect();
+       *   noise.connect(env);
+       *   noise.start();
+       * }
+       * 
+       * function start() {
+       *   noiseType = random(types);
+       *   noise.type(noiseType);
+       *   env.play();
+       * }
+       * 
+       * function draw() {
+       *   background(noiseType);
+       *   text('tap to play', width/2, 20);
+       *   let txt = 'type: ' + noiseType;
+       *   text(txt, width/2, 40);
+       * }
+       * </div>
+       * </code>
+       */    type(t) {
+      this.node.type = t;
+    }
+  }, p5.Panner = class extends p5soundNode {
+    constructor(amount = 0) {
+      super(), this.node = new Panner$1(amount), this.input.connect(resolveInput(this.node)), 
+      this.node.connect(this.output);
+    }
+    /**
+         * Pan a sound source left or right with a value or signal.
+         * @method pan
+         * @for Panner
+         * @param {Number, Object} panAmount Sets the pan position of the sound source. Can be a value between -1 and 1 or an audio rate signal such as an LFO.
+         * @example
+         * <div>
+         * <code>
+         * let panner, lfo, soundfile, cnv;
+         *
+         * async function setup() {
+         *   createCanvas(100, 100);
+         *   describe("a sketch that pans a sound source between the left and right speaker channels");
+         *   background(220);
+         *   soundfile = await loadSound('/assets/beat.mp3');
+         *   panner = new p5.Panner();
+         *   lfo = new p5.Oscillator(1);
+         *   //disconnect lfo from speakers because we don't want to hear it!
+         *   lfo.disconnect();
+         * 
+         *   //connect the panner to an LFO to control the panning effect
+         *   panner.pan(lfo);
+         * 
+         *   soundfile.loop();
+         *   soundfile.disconnect();
+         *   soundfile.connect(panner);
+         * }
+         * 
+         * function mousePressed() {
+         *   lfo.start();
+         *   soundfile.start();
+         * }
+         * </code>
+         * </div>
+         */    pan(amount) {
+      "object" != typeof amount ? this.node.pan.rampTo(clamp(amount, -1, 1), .01) : amount.output.connect(resolveInput(this.node.pan.input));
+    }
+  }, p5.Panner3D = class extends p5soundNode {
+    constructor() {
+      super(), this.node = new Panner3D$1({
+        coneInnerAngle: 360,
+        coneOuterAngle: 360,
+        coneOuterGain: 1,
+        positionX: 0,
+        positionY: 0,
+        positionZ: 0
+      }), this.input.connect(resolveInput(this.node)), this.node.connect(this.output);
+    }
+    /**
+       * Connects an input source to the 3D panner.
+       * @method process
+       * @for Panner3D
+       * @param {Object} input an input source to process with the 3D panner.
+       */    process(input) {
+      this.setInput(input);
+    }
+    /**
+       * Set the x, y, and z position of the 3D panner.
+       * @method set
+       * @for Panner3D
+       * @param {Number} xPosition the x coordinate of the panner.
+       * @param {Number} yPosition the y coordinate of the panner.
+       * @param {Number} zPosition the z coordinate of the panner.
+       */    set(x, y, z) {
+      this.node.positionX.rampTo(x, .01), this.node.positionY.rampTo(y, .01), this.node.positionZ.rampTo(z, .01);
+    }
+    /**
+       * The rolloff rate of the panner.
+       * @method setFalloff
+       * @for Panner3D
+       * @param {Number} rolloffFactor 
+       * @param {Number} maxDistance 
+       */    setFalloff(rolloffFactor, maxDistance) {
+      this.node.rolloffFactor = rolloffFactor, this.node.maxDistance = maxDistance;
+    }
+    /**
+       * Set the maximum distance of the panner.
+       * @method maxDist
+       * @for Panner3D
+       * @param {Number} distance the maximum distance that the sound source can be heard from.
+       */    maxDist(d) {
+      this.node.maxDistance = d;
+    }
+    /**
+       * Set the rolloff rate of the panner.
+       * @method rolloff
+       * @for Panner3D
+       * @param {Number} r the rolloff rate of the panner.
+       */    rolloff(r) {
+      this.node.rolloffFactor = r;
+    }
+    /**
+       * Set the X position of the sound source.
+       * @method positionX
+       * @for Panner3D
+       * @param {Number} positionX the x position of the sound source.
+       */    positionX(p) {
+      this.node.positionX.rampTo(p, .01);
+    }
+    /**
+       * Set the Y position of the sound source.
+       * @method positionY
+       * @for Panner3D
+       * @param {Number} positionY the y position of the sound source.
+       */    positionY(p) {
+      this.node.positionY.rampTo(p, .01);
+    }
+    /**
+       * Set the Z position of the sound source.
+       * @method positionZ
+       * @for Panner3D
+       * @param {Number} positionZ the z position of the sound source.
+       */    positionZ(p) {
+      this.node.positionZ.rampTo(p, .01);
+    }
+  }, p5.SoundFile = 
+  /**
+     * Load and play sound files.
+     * @class SoundFile
+     * @constructor
+     * @extends p5soundSource
+     * @example
+     * <div>
+     * <code>
+     * let sound, amp, delay, cnv;
+     * 
+     * async function setup() {
+     *   describe("a sketch that plays a soundfile through a delay effect");
+     *   createCanvas(100, 100);
+     *   sound = await loadSound('/assets/doorbell.mp3');
+     *   textAlign(CENTER);
+     *   amp = new p5.Amplitude();
+     *   delay = new p5.Delay();
+     *   sound.disconnect();
+     *   sound.connect(delay);
+     *   delay.connect(amp);
+     * }
+     * 
+     * function mousePressed() {
+     *   sound.play();
+     * }
+     * 
+     * function draw() {
+     *   let dtime = map(mouseX, 0, width, 0, 1);
+     *   delay.delayTime(dtime);
+     *   let f = map(mouseY, 0, height, 0, .75);
+     *   delay.feedback(f);
+     *   let level = map(amp.getLevel(), 0, 0.5, 0, 255);
+     *   background(level, 0, 0);
+     *   fill(255);
+     *   text('click to play', width/2, 20);
+     *  }
+     * </code>
+     * </div>
+     */
+  class extends p5soundSource {
+    constructor(buffer, successCallback) {
+      super(), this.node = new Player(buffer, successCallback).connect(this.output), this.playing = !1, 
+      this.speed = 1, this.paused = !1, this._playMode = "sustain", this._activePlayers = [];
+    }
+    /**
+         * Set the play mode for the soundfile.
+         * @method playMode
+         * @for SoundFile
+         * @param {String} mode 'sustain', 'restart', or 'untilDone'
+         */    playMode(mode) {
+      this._playMode = mode;
+    }
+    /**
+       * Start the soundfile. Same as the play() method.
+       * @method start
+       * @for SoundFile 
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/chime.mp3");
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that plays a soundfile");
+       * }
+       *
+       * function draw() {
+       *   background(220);
+       *   text("click to play the sound, demonstrating the start() method", 0, 20, width);
+       * }
+       *
+       * function mousePressed() {
+       *   sample.start();
+       * }
+       * </code>
+       * </div>
+       */    start() {
+      this.play();
+    }
+    /**
+       * Start the soundfile. Same as the start() method.
+       * @method play
+       * @for SoundFile
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/chime.mp3");
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that plays a soundfile");
+       * }
+       *
+       * function draw() {
+       *   background(220);
+       *   text("click to play the sound, demonstrating the start() method", 0, 20, width);
+       * }
+       *
+       * function mousePressed() {
+       *   sample.start();
+       * }
+       * </code>
+       * </div>
+       */    play() {
+      if ("untilDone" !== this._playMode || !this.playing) if ("restart" === this._playMode && this.stop(), 
+      this.playing = !0, this.paused) this.paused = !1, this._activePlayers.forEach((p => p.playbackRate = this.speed)); else {
+        let player = new Player(this.node.buffer).connect(this.output);
+        player.playbackRate = this.speed, player.loop = this.node.loop, void 0 !== this.node.loopStart && (player.loopStart = this.node.loopStart), 
+        void 0 !== this.node.loopEnd && (player.loopEnd = this.node.loopEnd), player.onstop = () => {
+          const idx = this._activePlayers.indexOf(player);
+          -1 !== idx && this._activePlayers.splice(idx, 1), player.dispose(), 0 === this._activePlayers.length && (this.playing = !1, 
+          this.node.onstop && this.node.onstop());
+        }, this._activePlayers.push(player), player.start();
+      }
+    }
+    /**
+       * Stop the soundfile.
+       * @method stop
+       * @for SoundFile
+       * @example
+       * <div>
+       * <code>
+       * let sample;
+       * async function setup() {
+       *  sample = await loadSound("assets/chime.mp3");
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that plays a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  if (!sample.playing) {
+       *    text("click to play the sound, demonstrating the start() method", 0, 20, width);
+       *  }
+       *  else {
+       *    text("click to stop the sound, demonstrating the stop() method", 0, 20, width);
+       *  }
+       * }
+       *
+       * function mousePressed() {
+       *  if (!sample.playing) {
+       *    sample.start();
+       *  }
+       *  else {
+       *    sample.stop();
+       *  }
+       * }
+       * </code>
+       * </div>
+       */    stop() {
+      this._activePlayers.forEach((p => {
+        "started" === p.state && p.stop();
+      })), this.playing = !1, this.paused = !1;
+    }
+    /**
+       * Pause the soundfile.
+       * @method pause
+       * @for SoundFile 
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/chime.mp3");
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that pauses and resumes a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  if (!sample.playing) {
+       *    text("click to play the sound, demonstrating the start() method", 0, 20, width);
+       *  }
+       *  else {
+       *    text("click to pause the sound, demonstrating the pause() method", 0, 20, width);
+       *  }
+       * }
+       *
+       * function mousePressed() {
+       *  if (!sample.playing) {
+       *    sample.start();
+       *  }
+       *  else {
+       *    sample.pause();
+       *  }
+       * }
+       * </code>
+       * </div>
+       */    pause() {
+      //no such pause method in Tone.js need to find workaround
+      this._activePlayers.forEach((p => p.playbackRate = 0)), this.playing = !1, this.paused = !0;
+    }
+    /**
+       * Loop the soundfile.
+       * @method loop
+       * @for SoundFile
+       * @param {Boolean} loopState Set to True or False in order to set the loop state.
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/drums.mp3");
+       *
+       *  //set the sample to loop
+       *  sample.loop(true);
+       *  //call a function when the sound ends
+       *  sample.onended(stopSound);
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that plays and pauses a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  if (!sample.playing) {
+       *    text("click to play the sound and it will loop", 0, 20, width);
+       *  }
+       *  else {
+       *    text("click to stop the looping", 0, 20, width);
+       *  }
+       * }
+       *
+       * function mousePressed() {
+       *  if (!sample.playing) {
+       *    sample.start();
+       *  }
+       *  else {
+       *    //stop the sample by disabling looping
+       *    sample.loop(false);
+       *  }
+       * }
+       *
+       * function stopSound() {
+       *  //stop the sound when the loop ends
+       *  sample.stop();
+       * }
+       * </code>
+       * </div>
+       */    loop(value = !0) {
+      this.node.loop = value, this._activePlayers.forEach((p => p.loop = value));
+    }
+    /**
+       * Set a loop region. The loop() method must be set to true for this to work.
+       * @method setLoop
+       * @for SoundFile
+       * @param {Number} [startTime] The start time of the loop point in seconds.
+       * @param {Number} [duration] The duration of the loop point in seconds.
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/drums.mp3");
+       *
+       *  //set the sample to loop, must be on for loopPoints to work
+       *  sample.loop(true);
+       *
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that loops short segments of a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  if (!sample.playing) {
+       *    text("click to play the sound and it will loop", 0, 20, width);
+       *  }
+       *  else {
+       *    text("click to stop the looping", 0, 20, width);
+       *  }
+       * }
+       *
+       * function mousePressed() {
+       *  sample.start();
+       *  //set the loop points to a random range in the soundfile, making sure not to choose looppoints that exceed the duration fo the soundfile.
+       *  sample.loopPoints(random(0, sample.duration() - 0.3), random(0, 0.3))
+       * }
+       * </code>
+       * </div>
+       */    loopPoints(startTime = 0, duration = this.node.buffer.duration) {
+      this.node.loopStart = startTime, this.node.loopEnd = startTime + duration, this._activePlayers.forEach((p => {
+        p.loopStart = startTime, p.loopEnd = startTime + duration;
+      }));
+    }
+    /**
+       * Change the path for the soundfile.
+       * @method setPath
+       * @for SoundFile
+       * @param {String} path Path to the sound file.
+       * @param {Function} [successCallback] Function to call when the sound file is loaded.
+       * @example
+       * <div>
+       * <code>
+       * let soundSource, cnv, btn;
+       * 
+       * async function setup() {
+       *   describe(
+       *     'a sketch that says click to play sound. there is a button that says load sound. when you click the button, the path of the sound file player changes and the new sound plays.');
+       *   createCanvas(100, 100);
+       *   soundSource = await loadSound('/assets/Damscray_-_Dancing_Tiger_01.mp3');
+       *   background(220);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   text('click to play sound or the button to load a new sound', 0, 20, 100);
+       *   btn = createButton('New Sound');
+       *   btn.mousePressed(setNewPath);
+       *   soundSource.loop();  
+       * }
+       * 
+       * function mousePressed() {
+       *   soundSource.play();
+       * }
+       * 
+       * function setNewPath() {
+       *   background(220);
+       *   text('a new sound was loaded', 0, 20, 100);
+       *   soundSource.setPath('/assets/Damscray_-_Dancing_Tiger_02.mp3', playSound); 
+       * }
+       * </code>
+       * </div>
+       */    setPath(path, successCallback) {
+      this.node.load(path).then((() => {
+        successCallback ? successCallback() : console.log("Audio loaded successfully!");
+      })).catch((error => {
+        console.error("Error loading audio:", error);
+      }));
+    }
+    /**
+       * Set the playback rate of the soundfile.
+       * @method rate
+       * @for SoundFile
+       * @param {Number} rate 1 is normal speed, 2 is double speed. Negative values plays the soundfile backwards.
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/drums.mp3");
+       *  sample.loop(true);
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(10);
+       *  describe("a sketch that changes the playback rate of a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  rate = map(mouseX, 0, width, 0.5, 2);
+       *  sample.rate(rate);
+       *  if (!sample.isPlaying()) {
+       *    text("click to play the sound, move your mouse to change the playback rate", 0, 20, width);
+       *  }
+       *  else {
+       *    text("Playback Rate: " + rate.toFixed(2), 0, 20, width);
+       *  }
+       * }
+       *
+       * function mousePressed() {
+       *  if(!sample.isPlaying()) {
+       *    sample.play();
+       *  }
+       *  else {
+       *    sample.stop();
+       *  }
+       * }
+       * </code>
+       * </div>
+       */    rate(value = 1) {
+      value < 0 && (value = 0), this.playing && (this.node.playbackRate = value, this._activePlayers.forEach((p => p.playbackRate = value))), 
+      this.speed = value;
+    }
+    /**
+       * Returns the duration of a sound file in seconds.
+       * @method duration
+       * @for SoundFile 
+       * @return {Number} duration
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/drums.mp3");
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that reports the duration of a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  duration = sample.duration();
+       *  text("Duration: " + duration + " seconds", 0, 20, width);
+       * }
+       * </code>
+       * </div>
+       */    duration() {
+      return this.node.buffer.duration;
+    }
+    /**
+       * Return the sample rate of the sound file.
+       * @method sampleRate
+       * @for SoundFile
+       * @return {Number} sampleRate
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/drums.mp3");
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that reports the sample rate of a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  sampleRate = sample.sampleRate();
+       *  text("Sample Rate: " + sampleRate + " Hz", 0, 20, width);
+       * }
+       * </code>
+       * </div>
+       */    sampleRate() {
+      if (this.node.buffer) return this.node.buffer.sampleRate;
+    }
+    /**
+       * Move the playhead of a soundfile that is currently playing to a new position.
+       * @method jump
+       * @for SoundFile 
+       * @param {Number} timePoint Time to jump to in seconds.
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/drum.mp3");
+       *  duration = sample.duration();
+       *  sample.loop(true);
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(10);
+       *  describe("a sketch that jumps to a specific point in a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  text("Duration: " + duration + " s", 0, 20, width);
+       *  if (sample.isPlaying()) {
+       *    text("jump to: " + (mouseX / width * duration).toFixed(2) + " s on next click", 0, 40, width);
+       *  }
+       * }
+       *
+       * function mousePressed() {
+       *  if(!sample.isPlaying()) {
+       *    sample.play();
+       *  }
+       *  else {
+       *    sample.jump(mouseX / width * duration);
+       *  }
+       * }
+       * </code>
+       * </div>
+       */    jump(value) {
+      this._activePlayers.forEach((p => p.seek(value)));
+    }
+    /**
+       * Return the playback state of the soundfile.
+       * @method isPlaying
+       * @for SoundFile 
+       * @return {Boolean} Playback state, true or false.
+       * @example
+       * async function setup() {
+       *  sample = await loadSound("assets/chime.mp3");
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(8);
+       *  describe("a sketch that plays a soundfile");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  //check if sample is playing or not
+       *  if (!sample.isPlaying()) {
+       *    text("click to play the sound, demonstrating the start() method", 0, 20, width);
+       *  }
+       *  else {
+       *    text("click to stop the sound, demonstrating the stop() method", 0, 20, width);
+       *  }
+       * }
+       *
+       * function mousePressed() {
+       *  //check if sample is playing or not
+       *  if (!sample.isPlaying()) {
+       *    sample.start();
+       *  }
+       *  else {
+       *    sample.stop();
+       *  }
+       * }
+       * </code>
+       * </div>
+       */    isPlaying() {
+      return this.playing;
+    }
+    /**
+       * Return the playback state of the soundfile.
+       * @method isLooping
+       * @for SoundFile 
+       * @return {Boolean} Looping State, true or false.
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *  sample = await loadSound("assets/drums.mp3");
+       *  //uncomment the line below to see the text update
+       *  //sample.loop(true);
+       *  looping = sample.isLooping();
+       *  createCanvas(100, 100);
+       *  textAlign(CENTER);
+       *  textWrap(WORD);
+       *  textSize(10);
+       *  describe("a sketch that checks whether a soundfile is looping");
+       * }
+       *
+       * function draw() {
+       *  background(220);
+       *  text("Looping: " + looping, 0, 20, width);
+       * }
+       * </code>
+       * </div>
+       */    isLooping() {
+      return this.node.loop;
+    }
+    /**
+       * Define a function to call when the soundfile is done playing.
+       * @method onended
+       * @for SoundFile
+       * @param {Function} callback Name of a function that will be called when the soundfile is done playing.
+       * @example
+       * <div>
+       * <code>
+       * let player;
+       * 
+       * function setup() {
+       *   let cnv = createCanvas(100, 100);
+       *   background(220);
+       *   player = await loadSound('/assets/lucky_dragons_-_power_melody.mp3');
+       *   textAlign(CENTER);
+       *   textSize(10);
+       *   text('click to play', width/2, height/2);
+       *   player.onended(coolFunction);
+       * }
+       * 
+       * function coolFunction() {
+       *   background(220);
+       *   text('sound is done', width/2, height/2);
+       * }
+       * 
+       * function mousePressed() {
+       *   background(0, 255, 255);
+       *   text('sound is playing', width/2, height/2);
+       *   if (!player.isPlaying()) {
+       *     player.play();
+       *   }
+       * }
+       * </code>
+       * </div>
+       */    onended(callback) {
+      this.node.onstop = callback;
+    }
+    /**
+       * Return the number of samples in a sound file.
+       * @method frames
+       * @for SoundFile
+       * @return {Number} The number of samples in the sound file.
+       * @example
+       * <div>
+       * <code>
+       * let player;
+       * 
+       * async function setup() {
+       *   describe('A sketch that calculates and displays the length of a sound file using number of samples and sample rate.');
+       *   player = await loadSound('/assets/lucky_dragons_-_power_melody.mp3');
+       *   createCanvas(100, 100);
+       *   background(220);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   frames = player.frames();
+       *   sampleRate = player.sampleRate();
+       *   sampleLength = round((frames / sampleRate), 2);
+       *   info = `sample is ${sampleLength} seconds long`;
+       *   text(info, 0, 20, 100);
+       * }
+       * </code>
+       * </div>
+       */    frames() {
+      if (this.node.buffer) return this.node.buffer.length;
+    }
+    /**
+       * Gets the number of channels in the sound file.
+       * @method channels
+       * @for SoundFile
+       * @return Returns the number of channels in the sound file.
+       * @example
+       * <div>
+       * <code>
+       * async function setup() {
+       *   sample = await loadSound("assets/chime.mp3");
+       *   createCanvas(100, 100);
+       *   textAlign(CENTER);
+       *   textWrap(WORD);
+       *   textSize(10);
+       *   describe("a sketch that reports how many channels an audio file has");
+       * }
+       * 
+       * function draw() {
+       *   background(220);
+       *   numberOfChannels = sample.channels();
+       *   text("sample has " + numberOfChannels + " channels", 10, 10, width);
+       * }
+       * </code>
+       * </div>
+       */    channels() {
+      if (this.node.buffer) return this.node.buffer.numberOfChannels;
+    }
+  }, p5.prototype.loadSound = 
   /**
      *  p5.sound.js extends p5.js with Web Audio functionality including audio input, playback, analysis and synthesis.
      *  @module p5.sound
@@ -17137,13 +17317,8 @@
      */
   /**
      * loadSound() returns a new SoundFile from a specified
-     * path. If called during preload(), the SoundFile will be ready
-     * to play in time for setup() and draw(). If called outside of
-     * preload, the SoundFile will not be ready immediately, so
-     * loadSound accepts a callback as the second parameter. Using a
-     * <a href="https://github.com/processing/p5.js/wiki/Local-server">
-     * local server</a> is recommended when loading external files.
-     *
+     * path. Call loadSound() from an async function with await 
+     * to ensure the sound is loaded before use.
      * @method loadSound
      * @for p5.sound
      * @param  {String|Array}   path     Path to the sound file, or an array with
@@ -17153,25 +17328,24 @@
      *                                   from the HTML5 File API, or a p5.File.
      * @return {SoundFile}               Returns a SoundFile
      * @example
-     * <div><code>
+     * <div>
+     * <code>
      * let mySound;
-     * function preload() {
-     *   mySound = loadSound('/assets/doorbell.mp3');
+     *
+     * async function setup() {
+     *   describe("a sketch that loads and plays a sound file");
+     *   mySound = await loadSound('/assets/doorbell.mp3');
+     *   createCanvas(100, 100);
+     *   background(220);
+     *   text('tap here to play', 10, 20);
      * }
      *
-     *  function setup() {
-     *    let cnv = createCanvas(100, 100);
-     *    cnv.mousePressed(canvasPressed);
-     *    background(220);
-     *    text('tap here to play', 10, 20);
-     *  }
-     *
-     *  function canvasPressed() {
-     *    // playing a sound file on a user gesture
-     *    // is equivalent to `userStartAudio()`
-     *    mySound.play();
-     *  }
-     *  </code></div>
+     * function mousePressed() {
+     *   // playing a sound file on a user gesture is equivalent to `userStartAudio()`
+     *   mySound.play();
+     * }
+     * </code>
+     * </div>
      */
   function(path) {
     if ("string" == typeof path && (path = encodeURI(path)), self._incrementPreload && self._decrementPreload) {
@@ -17184,7 +17358,105 @@
         resolve(player);
       }));
     }));
-  }, p5.AudioIn = AudioIn$1, 
+  }, p5.AudioIn = class extends p5soundSource {
+    constructor() {
+      super(), this.node = (new UserMedia).connect(this.output);
+    }
+    /**
+         * Start the audio input device.
+         * @method start
+         * @for AudioIn
+         * @example
+         * <div>
+         * <code>
+         * let mic, amp;
+         * let micStarted = false;
+         *
+         * function setup() {
+         *   let cnv = createCanvas(100, 100);
+         *   cnv.mousePressed(toggleMic);
+         *   mic = new p5.AudioIn();
+         *   amp = new p5.Amplitude();
+         *   mic.connect(amp);
+         *   textAlign(CENTER);
+         *   textSize(10);
+         *   describe('Click to toggle microphone on and off. Background turns red with louder sound.');
+         * }
+         *
+         * function toggleMic() {
+         *   if (!micStarted) {
+         *     mic.start();
+         *     micStarted = true;
+         *   } else {
+         *     mic.stop();
+         *     micStarted = false;
+         *   }
+         * }
+         *
+         * function draw() {
+         *   let level = amp.getLevel();
+         *   let r = map(level, 0, 0.2, 0, 255);
+         *   background(r, 0, 0);
+         *   fill(255);
+         *   text(micStarted ? 'click to stop' : 'click to start', width/2, height/2);
+         * }
+         * </code>
+         * </div>
+         */    start() {
+      userStartAudio(), this.node.open().then((() => {
+        // promise resolves when input is available
+        console.log("mic open"), this.started = !0;
+      }
+      // print the incoming mic levels in decibels
+      )).catch((e => {
+        // promise is rejected when the user doesn't have or allow mic access
+        console.log("mic not open");
+      }));
+    }
+    /**
+         * Stop the audio input device.
+         * @method stop
+         * @for AudioIn
+         * @example
+         * <div>
+         * <code>
+         * let mic, amp;
+         * let micStarted = false;
+         *
+         * function setup() {
+         *   let cnv = createCanvas(100, 100);
+         *   cnv.mousePressed(toggleMic);
+         *   mic = new p5.AudioIn();
+         *   amp = new p5.Amplitude();
+         *   mic.connect(amp);
+         *   textAlign(CENTER);
+         *   textSize(10);
+         *   describe('Click to toggle microphone on and off. Background turns red with louder sound.');
+         * }
+         *
+         * function toggleMic() {
+         *   if (!micStarted) {
+         *     mic.start();
+         *     micStarted = true;
+         *   } else {
+         *     mic.stop();
+         *     micStarted = false;
+         *   }
+         * }
+         *
+         * function draw() {
+         *   let level = amp.getLevel();
+         *   let r = map(level, 0, 0.2, 0, 255);
+         *   background(r, 0, 0);
+         *   fill(255);
+         *   text(micStarted ? 'click to stop' : 'click to start', width/2, height/2);
+         * }
+         * </code>
+         * </div>
+         */    stop() {
+      this.node.close(), this.started = !1;
+    }
+  }, 
   //deprecated functions
   p5.MonoSynth = MonoSynth, p5.EQ = EQ, p5.Convolver = Convolver, p5.Distortion = Distortion, 
   p5.OnsetDetect = OnsetDetect, p5.Filter = Filter, p5.Effect = Effect, p5.Compressor = Compressor, 

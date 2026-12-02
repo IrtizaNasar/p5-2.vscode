@@ -278,6 +278,15 @@ export const p5Functions: P5Function[] = [
         category: 'Environment'
     },
     {
+        name: 'loadingAnimation',
+        description: 'Sets a custom loading animation shown while setup() is running. Calling it without a callback disables the default loading animation',
+        signature: 'loadingAnimation([callback])',
+        parameters: [
+            { name: 'callback', type: 'Function', description: 'Function used to draw each animation frame. Receives the overlay\'s 2D context, width, height and the current frame', optional: true }
+        ],
+        category: 'Environment'
+    },
+    {
         name: 'print',
         description: 'Displays text in the web browser\'s console',
         signature: 'print(contents)',
